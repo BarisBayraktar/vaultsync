@@ -11,6 +11,7 @@ import okhttp3.Response
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.InputStream
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 class DropboxException(message: String, val status: Int? = null) : Exception(message)
@@ -34,6 +35,12 @@ class DropboxBackend(
     ) : this(accessTokenProvider = { accessToken }, root = root, client = client)
 
     override val id: String = "dropbox"
+
+    override fun matchesLocalContent(remote: RemoteObject, openLocal: () -> InputStream): Boolean? {
+        val expected = remote.contentHash?.takeIf { it.length == 64 } ?: return null
+        val actual = openLocal().use(::dropboxContentHash)
+        return actual.equals(expected, ignoreCase = true)
+    }
 
     /**
      * Lists direct child folders under [folderPath] (blank = account root or App Folder root).
@@ -228,7 +235,7 @@ class DropboxBackend(
                 onUnauthorized.invoke()
                 continue
             }
-            if ((response.code == 429 || response.code == 503) && attempt < MAX_RETRIES) {
+            if ((response.code == 429 || response.code in 500..504) && attempt < MAX_RETRIES) {
                 val retryAfterSec = response.header("Retry-After")?.toLongOrNull()?.coerceIn(1L, 10L)
                 response.close()
                 val waitMs = if (retryAfterSec != null) retryAfterSec * 1000L else (500L shl attempt)
@@ -262,13 +269,43 @@ class DropboxBackend(
 
     private fun summarizeError(rawBody: String): String {
         val summary = runCatching { JSONObject(rawBody).optString("error_summary") }.getOrNull()
-        return if (!summary.isNullOrBlank()) summary else rawBody.take(160)
+        if (!summary.isNullOrBlank()) return summary
+        if (rawBody.trimStart().startsWith("<")) return "Temporary Dropbox server error (HTML response)"
+        return rawBody.take(160)
     }
 
     companion object {
         const val MAX_SIMPLE_UPLOAD_BYTES: Int = 150 * 1024 * 1024
+        private const val CONTENT_HASH_BLOCK_BYTES: Int = 4 * 1024 * 1024
         private const val MAX_RETRIES: Int = 3
         private val REV_REGEX = Regex("^[0-9a-f]{9,}$")
+
+        /**
+         * Official Dropbox content_hash: split into 4 MiB blocks, SHA-256 each block,
+         * concatenate the 32-byte block hashes, and SHA-256 the concatenation.
+         */
+        fun dropboxContentHash(input: InputStream): String {
+            val overall = MessageDigest.getInstance("SHA-256")
+            val block = MessageDigest.getInstance("SHA-256")
+            val buf = ByteArray(64 * 1024)
+            var inBlock = 0
+            while (true) {
+                val maxRead = minOf(buf.size, CONTENT_HASH_BLOCK_BYTES - inBlock)
+                val n = input.read(buf, 0, maxRead)
+                if (n < 0) break
+                if (n == 0) continue
+                block.update(buf, 0, n)
+                inBlock += n
+                if (inBlock == CONTENT_HASH_BLOCK_BYTES) {
+                    overall.update(block.digest())
+                    inBlock = 0
+                }
+            }
+            if (inBlock > 0) {
+                overall.update(block.digest())
+            }
+            return overall.digest().joinToString("") { "%02x".format(it) }
+        }
 
         /**
          * Dropbox requires Dropbox-API-Arg JSON headers to be 7-bit ASCII safe with

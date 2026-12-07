@@ -15,6 +15,8 @@ import org.vaultsync.app.auth.DropboxSession
 import org.vaultsync.app.auth.SecretStore
 import org.vaultsync.app.provider.DropboxBackend
 import org.vaultsync.app.provider.DropboxException
+import java.io.ByteArrayInputStream
+import java.security.MessageDigest
 
 class DropboxAndAuthTest {
     class MemorySecretStore : SecretStore {
@@ -346,6 +348,66 @@ class DropboxAndAuthTest {
                 )
             )
             assertEquals(listOf("Archive", "Obsidian Vault"), backend.listFolders(""))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun dropboxContentHashMatchesOfficialChunkedSpec() {
+        fun sha256(b: ByteArray) = MessageDigest.getInstance("SHA-256").digest(b)
+        fun hex(b: ByteArray) = b.joinToString("") { "%02x".format(it) }
+
+        // Empty file = SHA256("")
+        assertEquals(
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            DropboxBackend.dropboxContentHash(ByteArrayInputStream(ByteArray(0)))
+        )
+
+        // Single chunk (< 4 MiB) = SHA256(SHA256(data))
+        val small = "hello obsidian".toByteArray()
+        assertEquals(
+            hex(sha256(sha256(small))),
+            DropboxBackend.dropboxContentHash(ByteArrayInputStream(small))
+        )
+
+        // Multi-chunk (4 MiB + 17 bytes) = SHA256(SHA256(chunk0) || SHA256(chunk1))
+        val fourMiB = 4 * 1024 * 1024
+        val chunk0 = ByteArray(fourMiB) { (it % 251).toByte() }
+        val chunk1 = "trailing-17-bytes".toByteArray()
+        val combined = chunk0 + chunk1
+        assertEquals(
+            hex(sha256(sha256(chunk0) + sha256(chunk1))),
+            DropboxBackend.dropboxContentHash(ByteArrayInputStream(combined))
+        )
+    }
+
+    @Test
+    fun dropboxRetriesTransient500HtmlErrorOnUpload() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val base = server.url("").toString().removeSuffix("/")
+            val backend = DropboxBackend(
+                accessTokenProvider = { "tok" },
+                root = "VaultSync",
+                client = OkHttpClient(),
+                apiBase = base,
+                contentBase = base
+            )
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(500)
+                    .setBody("<!DOCTYPE html><html><body>Temporary Error</body></html>")
+            )
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setBody("""{"rev":"015f2d3a1b2c","size":5,"content_hash":"${"a".repeat(64)}"}""")
+            )
+            val uploaded = backend.upload("note.md", "hello".toByteArray(), null)
+            assertEquals("015f2d3a1b2c", uploaded.revision)
+            assertEquals(2, server.requestCount)
         } finally {
             server.shutdown()
         }

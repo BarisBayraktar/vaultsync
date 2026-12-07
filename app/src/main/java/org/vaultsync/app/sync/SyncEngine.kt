@@ -1,5 +1,10 @@
 package org.vaultsync.app.sync
 
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import org.vaultsync.app.provider.RemoteBackend
 import org.vaultsync.app.provider.RemoteObject
 import java.io.ByteArrayInputStream
@@ -52,6 +57,36 @@ data class DeletionPlan(val local: List<String>, val remote: List<String>) {
     }
 }
 
+data class SyncProgress(
+    val phase: Phase,
+    val completed: Int = 0,
+    val total: Int = 0,
+    val uploaded: Int = 0,
+    val downloaded: Int = 0,
+    val deleted: Int = 0
+) {
+    enum class Phase {
+        LISTING_LOCAL,
+        LISTING_REMOTE,
+        PLANNING,
+        SYNCING,
+        COMMITTING
+    }
+
+    /** Privacy-safe summary string (never includes file paths or note contents). */
+    fun summaryText(): String = when (phase) {
+        Phase.LISTING_LOCAL -> "Scanning local vault…"
+        Phase.LISTING_REMOTE -> "Listing cloud files…"
+        Phase.PLANNING -> if (total > 0) "Checking $completed / $total files…" else "Checking vault changes…"
+        Phase.SYNCING -> if (total > 0) {
+            "Syncing $completed / $total (↑$uploaded ↓$downloaded)…"
+        } else {
+            "Syncing…"
+        }
+        Phase.COMMITTING -> "Finalizing sync…"
+    }
+}
+
 data class SyncReport(
     val uploaded: Int,
     val downloaded: Int,
@@ -89,8 +124,12 @@ class SyncEngine(
     private val remote: RemoteBackend,
     private val state: SyncStateStore,
     private val maxFileBytes: Long = Long.MAX_VALUE,
-    private val isExcluded: (String) -> Boolean = SyncFilters::isExcludedByDefault
+    private val isExcluded: (String) -> Boolean = SyncFilters::isExcludedByDefault,
+    private val downloadConcurrency: Int = 1
 ) {
+    init {
+        require(downloadConcurrency >= 1) { "downloadConcurrency must be >= 1" }
+    }
     private class PlannedWork(
         val action: Action,
         /** Local spelling to read/write (existing local name, or the name a download will create). */
@@ -107,11 +146,17 @@ class SyncEngine(
 
     suspend fun sync(
         allowMassDeletion: Boolean = false,
-        approvedDeletions: DeletionPlan? = null
+        approvedDeletions: DeletionPlan? = null,
+        onProgress: (SyncProgress) -> Unit = {}
     ): SyncReport {
+        currentCoroutineContext().ensureActive()
         val prior = state.all()
+        onProgress(SyncProgress(SyncProgress.Phase.LISTING_LOCAL))
         val lp = local.list().filterNotTo(linkedSetOf()) { isExcluded(it) }
+        currentCoroutineContext().ensureActive()
+        onProgress(SyncProgress(SyncProgress.Phase.LISTING_REMOTE))
         val remoteObjects = remote.list().filterNot { isExcluded(it.id) }
+        currentCoroutineContext().ensureActive()
 
         // Validate BEFORE any state mutation or cloud write. Two names that fold together on the same
         // side are ambiguous and rejected; across sides they are simply the same file.
@@ -137,7 +182,16 @@ class SyncEngine(
         val deferredStateRemovals = mutableListOf<String>()
         val tooLarge = mutableListOf<String>()
 
-        for (k in (priorByKey.keys + localByKey.keys + remoteByKey.keys).toSortedSet()) {
+        val allKeys = (priorByKey.keys + localByKey.keys + remoteByKey.keys).toSortedSet()
+        val totalKeys = allKeys.size
+        var checkedKeys = 0
+        if (totalKeys > 0) {
+            onProgress(SyncProgress(SyncProgress.Phase.PLANNING, 0, totalKeys))
+        }
+
+        for (k in allKeys) {
+            currentCoroutineContext().ensureActive()
+            checkedKeys++
             val old = priorByKey[k]
             val ln = localByKey[k]
             val ro = remoteByKey[k]
@@ -147,6 +201,7 @@ class SyncEngine(
 
             if ((meta != null && meta.size > maxFileBytes) || (ro != null && ro.size > maxFileBytes)) {
                 tooLarge += ln ?: ro!!.id
+                onProgress(SyncProgress(SyncProgress.Phase.PLANNING, checkedKeys, totalKeys))
                 continue
             }
 
@@ -161,6 +216,7 @@ class SyncEngine(
                     val (hash, size) = hashLocal(ln)
                     if (size > maxFileBytes) {
                         tooLarge += ln
+                        onProgress(SyncProgress(SyncProgress.Phase.PLANNING, checkedKeys, totalKeys))
                         continue
                     }
                     lh = hash
@@ -184,14 +240,26 @@ class SyncEngine(
                 var prefetched: ByteArray? = null
                 var initialMatch = false
                 if (ro != null && lex) {
-                    val rb = remote.download(ro.id, ro.revision).use { it.readBytes() }
-                    if (sha256(rb) == lh) {
+                    val quickMatch = if (meta != null && ro.size > 0 && meta.size != ro.size) {
+                        false
+                    } else {
+                        remote.matchesLocalContent(ro) { local.openRead(ln) }
+                    }
+                    if (quickMatch == true) {
                         initialMatch = true
                         deferredStatePuts += null to SyncEntry(
                             localPath, lh, ro.contentHash, ro.revision, meta?.size, meta?.lastModified
                         )
-                    } else {
-                        prefetched = rb
+                    } else if (quickMatch == null) {
+                        val rb = remote.download(ro.id, ro.revision).use { it.readBytes() }
+                        if (sha256(rb) == lh) {
+                            initialMatch = true
+                            deferredStatePuts += null to SyncEntry(
+                                localPath, lh, ro.contentHash, ro.revision, meta?.size, meta?.lastModified
+                            )
+                        } else {
+                            prefetched = rb
+                        }
                     }
                 }
                 val act = SyncPlanner.plan(
@@ -206,11 +274,13 @@ class SyncEngine(
                 if (act != null) {
                     work += PlannedWork(act, localPath, remotePath, null, ro, lh, meta, prefetched)
                 }
+                onProgress(SyncProgress(SyncProgress.Phase.PLANNING, checkedKeys, totalKeys))
                 continue
             }
 
             if (!lex && !rex) {
                 deferredStateRemovals += old.path
+                onProgress(SyncProgress(SyncProgress.Phase.PLANNING, checkedKeys, totalKeys))
                 continue
             }
 
@@ -228,6 +298,7 @@ class SyncEngine(
                 remoteChanged = rc
             )
             if (act != null) work += PlannedWork(act, localPath, remotePath, old, ro, lh, meta)
+            onProgress(SyncProgress(SyncProgress.Phase.PLANNING, checkedKeys, totalKeys))
         }
 
         val plan = DeletionPlan(
@@ -282,8 +353,70 @@ class SyncEngine(
             if (pendingRemoteState.size >= FLUSH_EVERY) flushRemote()
         }
 
+        val totalWork = work.size
+        var completedWork = 0
+        if (totalWork > 0) {
+            onProgress(SyncProgress(SyncProgress.Phase.SYNCING, 0, totalWork, up, dn, dl + dr))
+        }
+
+        fun applyDownload(w: PlannedWork, bytes: ByteArray) {
+            val r = w.remoteObj!!
+            // The user may have edited/created the local file since planning; never clobber it.
+            if (!localUnchangedSincePlan(w.localPath, w.plannedLocalHash)) {
+                deferred++
+                return
+            }
+            local.writeAtomic(w.localPath, bytes)
+            // No local meta: re-stat after our write could vouch for a concurrent edit.
+            putState(w.prior?.path, SyncEntry(w.localPath, sha256(bytes), r.contentHash, r.revision))
+            dn++
+        }
+
         try {
-            for (w in work) {
+            var idx = 0
+            while (idx < work.size) {
+                currentCoroutineContext().ensureActive()
+                val w = work[idx]
+
+                // Prefetch small consecutive downloads in parallel while keeping SAF/state writes strictly sequential.
+                if (downloadConcurrency > 1 &&
+                    w.action is Action.Download &&
+                    (w.remoteObj?.size ?: 0L) in 0L..PREFETCH_MAX_FILE_BYTES
+                ) {
+                    val batch = mutableListOf<PlannedWork>()
+                    while (idx < work.size && batch.size < downloadConcurrency) {
+                        val candidate = work[idx]
+                        if (candidate.action !is Action.Download ||
+                            (candidate.remoteObj?.size ?: 0L) !in 0L..PREFETCH_MAX_FILE_BYTES
+                        ) {
+                            break
+                        }
+                        batch += candidate
+                        idx++
+                    }
+                    val downloadedBytes = if (batch.size == 1) {
+                        val r = batch[0].remoteObj!!
+                        listOf(remote.download(r.id, r.revision).use { it.readBytes() })
+                    } else {
+                        coroutineScope {
+                            batch.map { item ->
+                                async {
+                                    val r = item.remoteObj!!
+                                    remote.download(r.id, r.revision).use { it.readBytes() }
+                                }
+                            }.awaitAll()
+                        }
+                    }
+                    for (j in batch.indices) {
+                        currentCoroutineContext().ensureActive()
+                        applyDownload(batch[j], downloadedBytes[j])
+                        completedWork++
+                        onProgress(SyncProgress(SyncProgress.Phase.SYNCING, completedWork, totalWork, up, dn, dl + dr))
+                    }
+                    continue
+                }
+
+                idx++
                 when (w.action) {
                     is Action.Upload -> {
                         val b = local.read(w.localPath)
@@ -299,25 +432,17 @@ class SyncEngine(
                     is Action.Download -> {
                         val r = w.remoteObj!!
                         val b = remote.download(r.id, r.revision).use { it.readBytes() }
-                        // The user may have edited/created the local file since planning; never clobber it.
-                        if (!localUnchangedSincePlan(w.localPath, w.plannedLocalHash)) {
-                            deferred++
-                            continue
-                        }
-                        local.writeAtomic(w.localPath, b)
-                        // No local meta: re-stat after our write could vouch for a concurrent edit.
-                        putState(w.prior?.path, SyncEntry(w.localPath, sha256(b), r.contentHash, r.revision))
-                        dn++
+                        applyDownload(w, b)
                     }
 
                     is Action.DeleteLocal -> {
                         if (!localUnchangedSincePlan(w.localPath, w.plannedLocalHash)) {
                             deferred++
-                            continue
+                        } else {
+                            local.delete(w.localPath)
+                            state.remove(w.prior!!.path)
+                            dl++
                         }
-                        local.delete(w.localPath)
-                        state.remove(w.prior!!.path)
-                        dl++
                     }
 
                     is Action.DeleteRemote -> {
@@ -332,54 +457,59 @@ class SyncEngine(
                         // mid-sync, leave everything untouched and re-plan next sync.
                         if (!local.exists(w.localPath)) {
                             deferred++
-                            continue
-                        }
-                        val localBytes = local.read(w.localPath)
-                        val localSha = sha256(localBytes)
-                        val r = w.remoteObj
-                        if (r == null) {
-                            // Remote deletion raced a local edit. Recreate using add-only semantics.
-                            val nr = remote.upload(w.remotePath, localBytes, null)
-                            val entry = SyncEntry(
-                                w.localPath, localSha, nr.contentHash, nr.revision,
-                                w.localMeta?.size, w.localMeta?.lastModified
-                            )
-                            afterRemoteWrite { putState(w.prior?.path, entry) }
-                            up++
-                            continue
-                        }
-                        val remoteBytes = w.prefetchedRemoteBytes
-                            ?: remote.download(r.id, r.revision).use { it.readBytes() }
-                        val remoteSha = sha256(remoteBytes)
-                        if (remoteSha == localSha) {
-                            putState(
-                                w.prior?.path,
-                                SyncEntry(
-                                    w.localPath, localSha, r.contentHash, r.revision,
+                        } else {
+                            val localBytes = local.read(w.localPath)
+                            val localSha = sha256(localBytes)
+                            val r = w.remoteObj
+                            if (r == null) {
+                                // Remote deletion raced a local edit. Recreate using add-only semantics.
+                                val nr = remote.upload(w.remotePath, localBytes, null)
+                                val entry = SyncEntry(
+                                    w.localPath, localSha, nr.contentHash, nr.revision,
                                     w.localMeta?.size, w.localMeta?.lastModified
                                 )
-                            )
-                            continue
-                        }
-                        val cp = conflictName(w.localPath, foldedKnownPaths)
-                        local.writeAtomic(cp, remoteBytes)
-                        addFoldedWithParents(foldedKnownPaths, cp)
-                        cf += cp
-                        // Persist the remote conflict copy to cloud BEFORE overwriting original path.
-                        val cpRemote = remote.upload(cp, remoteBytes, null)
-                        val cpEntry = SyncEntry(cp, remoteSha, cpRemote.contentHash, cpRemote.revision)
-                        afterRemoteWrite { putState(null, cpEntry) }
-                        up++
+                                afterRemoteWrite { putState(w.prior?.path, entry) }
+                                up++
+                            } else {
+                                val remoteBytes = w.prefetchedRemoteBytes
+                                    ?: remote.download(r.id, r.revision).use { it.readBytes() }
+                                val remoteSha = sha256(remoteBytes)
+                                if (remoteSha == localSha) {
+                                    putState(
+                                        w.prior?.path,
+                                        SyncEntry(
+                                            w.localPath, localSha, r.contentHash, r.revision,
+                                            w.localMeta?.size, w.localMeta?.lastModified
+                                        )
+                                    )
+                                } else {
+                                    val cp = conflictName(w.localPath, foldedKnownPaths)
+                                    local.writeAtomic(cp, remoteBytes)
+                                    addFoldedWithParents(foldedKnownPaths, cp)
+                                    cf += cp
+                                    // Persist the remote conflict copy to cloud BEFORE overwriting original path.
+                                    val cpRemote = remote.upload(cp, remoteBytes, null)
+                                    val cpEntry = SyncEntry(cp, remoteSha, cpRemote.contentHash, cpRemote.revision)
+                                    afterRemoteWrite { putState(null, cpEntry) }
+                                    up++
 
-                        val nr = remote.upload(w.remotePath, localBytes, r.revision)
-                        val entry = SyncEntry(
-                            w.localPath, localSha, nr.contentHash, nr.revision,
-                            w.localMeta?.size, w.localMeta?.lastModified
-                        )
-                        afterRemoteWrite { putState(w.prior?.path, entry) }
-                        up++
+                                    val nr = remote.upload(w.remotePath, localBytes, r.revision)
+                                    val entry = SyncEntry(
+                                        w.localPath, localSha, nr.contentHash, nr.revision,
+                                        w.localMeta?.size, w.localMeta?.lastModified
+                                    )
+                                    afterRemoteWrite { putState(w.prior?.path, entry) }
+                                    up++
+                                }
+                            }
+                        }
                     }
                 }
+                completedWork++
+                onProgress(SyncProgress(SyncProgress.Phase.SYNCING, completedWork, totalWork, up, dn, dl + dr))
+            }
+            if (batched && pendingRemoteState.isNotEmpty()) {
+                onProgress(SyncProgress(SyncProgress.Phase.COMMITTING, totalWork, totalWork, up, dn, dl + dr))
             }
             flushRemote()
         } catch (t: Throwable) {
@@ -476,6 +606,7 @@ class SyncEngine(
     companion object {
         /** Remote writes per encrypted-manifest commit. */
         const val FLUSH_EVERY: Int = 100
+        private const val PREFETCH_MAX_FILE_BYTES: Long = 4L * 1024 * 1024
 
         fun sha256(b: ByteArray): String = hex(MessageDigest.getInstance("SHA-256").digest(b))
 

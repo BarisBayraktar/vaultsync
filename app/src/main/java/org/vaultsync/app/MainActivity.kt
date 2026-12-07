@@ -34,6 +34,7 @@ import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
@@ -58,8 +59,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -88,6 +91,7 @@ import org.vaultsync.app.sync.AutoSyncScheduler
 import org.vaultsync.app.sync.DeletionPlan
 import org.vaultsync.app.sync.SyncEngine
 import org.vaultsync.app.sync.SyncNotifier
+import org.vaultsync.app.sync.SyncProgress
 import org.vaultsync.app.ui.VaultSyncTheme
 import java.security.MessageDigest
 import java.util.Base64
@@ -102,6 +106,8 @@ object SyncCoordinator {
     data class UiState(
         val status: String = "Ready",
         val busy: Boolean = false,
+        val progressCompleted: Int = 0,
+        val progressTotal: Int = 0,
         val connected: Boolean = false,
         val appKeyConfigured: Boolean = false,
         val usingCustomAppKey: Boolean = false,
@@ -117,6 +123,8 @@ object SyncCoordinator {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val syncMutex = Mutex()
+    @Volatile
+    private var activeSyncJob: Job? = null
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state.asStateFlow()
 
@@ -139,6 +147,9 @@ object SyncCoordinator {
             appContext = ctx
             CrashLogStore.install(ctx)
             SyncNotifier.ensureChannels(ctx)
+            if (!_state.value.busy) {
+                SyncNotifier.dismissProgress(ctx)
+            }
             val cfg = ctx.getSharedPreferences(CONFIG_PREFS, Context.MODE_PRIVATE)
             val customKey = cfg.getString(CUSTOM_APP_KEY_PREF, null)?.trim().orEmpty()
             val effectiveKey = DropboxConfig.resolveAppKey(customKey, BuildConfig.DROPBOX_APP_KEY)
@@ -364,6 +375,44 @@ object SyncCoordinator {
         _state.update { it.copy(status = message) }
     }
 
+    fun cancelSync() {
+        val job = activeSyncJob ?: return
+        _state.update { it.copy(status = "Cancelling sync…") }
+        job.cancel()
+    }
+
+    private fun makeProgressReporter(
+        ctx: Context,
+        background: Boolean
+    ): (SyncProgress) -> Unit {
+        var lastNotifMs = 0L
+        var lastPhase: SyncProgress.Phase? = null
+        return { p ->
+            val summary = p.summaryText()
+            _state.update {
+                it.copy(
+                    status = summary,
+                    progressCompleted = p.completed,
+                    progressTotal = p.total
+                )
+            }
+            val now = System.currentTimeMillis()
+            val phaseChanged = p.phase != lastPhase
+            val finishedPhase = p.total > 0 && p.completed >= p.total
+            if (phaseChanged || finishedPhase || now - lastNotifMs >= 350L) {
+                lastPhase = p.phase
+                lastNotifMs = now
+                SyncNotifier.showSyncing(
+                    context = ctx,
+                    background = background,
+                    detail = summary,
+                    completed = p.completed,
+                    total = p.total
+                )
+            }
+        }
+    }
+
     fun syncNow(
         tree: Uri,
         encrypted: Boolean,
@@ -380,14 +429,20 @@ object SyncCoordinator {
             return
         }
         _state.update {
-            it.copy(busy = true, pendingDeletions = null, status = "Syncing…")
+            it.copy(
+                busy = true,
+                progressCompleted = 0,
+                progressTotal = 0,
+                pendingDeletions = null,
+                status = "Starting sync…"
+            )
         }
-        scope.launch {
+        activeSyncJob = scope.launch {
             syncMutex.withLock {
                 var master: ByteArray? = null
                 var backend: RemoteBackend? = null
                 try {
-                    SyncNotifier.showSyncing(ctx, background = false)
+                    SyncNotifier.showSyncing(ctx, background = false, detail = "Starting sync…")
                     val normalizedFolder = DropboxConfig.normalizeRemoteFolder(remoteFolder)
                     val raw = DropboxBackend(
                         accessTokenProvider = { session.accessToken() },
@@ -435,8 +490,12 @@ object SyncCoordinator {
                         SafLocalVault(ctx, tree),
                         backend,
                         SyncStateStores.open(ctx, stateKey),
-                        maxFileBytes = maxFileBytes(encrypted)
-                    ).sync(approvedDeletions = approvedDeletions)
+                        maxFileBytes = maxFileBytes(encrypted),
+                        downloadConcurrency = 4
+                    ).sync(
+                        approvedDeletions = approvedDeletions,
+                        onProgress = makeProgressReporter(ctx, background = false)
+                    )
 
                     if (report.blocked) {
                         SyncNotifier.showBlockedDeletions(ctx, report.pendingDeletions.size)
@@ -454,6 +513,8 @@ object SyncCoordinator {
                     _state.update {
                         it.copy(
                             busy = false,
+                            progressCompleted = 0,
+                            progressTotal = 0,
                             pendingDeletions = report.pendingDeletions.takeIf { report.blocked },
                             completedRuns = it.completedRuns + 1,
                             status = if (report.blocked) {
@@ -473,6 +534,16 @@ object SyncCoordinator {
                             }
                         )
                     }
+                } catch (_: CancellationException) {
+                    SyncNotifier.dismissProgress(ctx)
+                    _state.update {
+                        it.copy(
+                            busy = false,
+                            progressCompleted = 0,
+                            progressTotal = 0,
+                            status = "Sync cancelled."
+                        )
+                    }
                 } catch (t: Throwable) {
                     CrashLogStore.record(ctx, "SYNC", t)
                     SyncNotifier.showAttention(
@@ -483,12 +554,16 @@ object SyncCoordinator {
                     _state.update {
                         it.copy(
                             busy = false,
+                            progressCompleted = 0,
+                            progressTotal = 0,
                             connected = session.isConnected(),
                             completedRuns = it.completedRuns + 1,
                             status = "Sync failed safely: ${t.message}"
                         )
                     }
                 } finally {
+                    activeSyncJob = null
+                    SyncNotifier.dismissProgress(ctx)
                     passphrase.fill('\u0000')
                     confirmPassphrase?.fill('\u0000')
                     (backend as? AutoCloseable)?.close()
@@ -561,14 +636,20 @@ object SyncCoordinator {
                 SafLocalVault(ctx, tree),
                 backend,
                 SyncStateStores.open(ctx, stateKey),
-                maxFileBytes = maxFileBytes(encrypted)
-            ).sync(approvedDeletions = null)
+                maxFileBytes = maxFileBytes(encrypted),
+                downloadConcurrency = 4
+            ).sync(
+                approvedDeletions = null,
+                onProgress = makeProgressReporter(ctx, background = true)
+            )
 
             if (report.blocked) {
                 SyncNotifier.showBlockedDeletions(ctx, report.pendingDeletions.size)
                 _state.update {
                     it.copy(
                         busy = false,
+                        progressCompleted = 0,
+                        progressTotal = 0,
                         pendingDeletions = report.pendingDeletions,
                         completedRuns = it.completedRuns + 1,
                         status = "Auto-sync STOPPED: ${report.pendingDeletions.size} deletions require review."
@@ -579,6 +660,8 @@ object SyncCoordinator {
                 _state.update {
                     it.copy(
                         busy = false,
+                        progressCompleted = 0,
+                        progressTotal = 0,
                         completedRuns = it.completedRuns + 1,
                         status = "Auto-sync done: ↑${report.uploaded} ↓${report.downloaded}, " +
                             "conflicts ${report.conflicts.size}, " +
@@ -587,6 +670,17 @@ object SyncCoordinator {
                 }
             }
             return AutoSyncOutcome.SUCCESS
+        } catch (ce: CancellationException) {
+            SyncNotifier.dismissProgress(ctx)
+            _state.update {
+                it.copy(
+                    busy = false,
+                    progressCompleted = 0,
+                    progressTotal = 0,
+                    status = "Auto-sync cancelled."
+                )
+            }
+            throw ce
         } catch (t: Throwable) {
             CrashLogStore.record(ctx, "AUTOSYNC", t)
             SyncNotifier.showAttention(
@@ -597,12 +691,15 @@ object SyncCoordinator {
             _state.update {
                 it.copy(
                     busy = false,
+                    progressCompleted = 0,
+                    progressTotal = 0,
                     completedRuns = it.completedRuns + 1,
                     status = "Auto-sync failed safely: ${t.message}"
                 )
             }
             return AutoSyncOutcome.RETRY
         } finally {
+            SyncNotifier.dismissProgress(ctx)
             (backend as? AutoCloseable)?.close()
             master?.fill(0)
             syncMutex.unlock()
@@ -1413,16 +1510,39 @@ fun VaultSyncApp(connectDropbox: () -> Unit) {
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Button(
-                            enabled = !ui.busy &&
-                                selectedProvider == ProviderKind.DROPBOX &&
-                                vault != null &&
-                                ui.connected &&
-                                ui.appKeyConfigured,
-                            onClick = { triggerSync(approved = null) },
-                            modifier = Modifier.fillMaxWidth()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(if (ui.busy) "Syncing…" else "Sync now")
+                            Button(
+                                enabled = !ui.busy &&
+                                    selectedProvider == ProviderKind.DROPBOX &&
+                                    vault != null &&
+                                    ui.connected &&
+                                    ui.appKeyConfigured,
+                                onClick = { triggerSync(approved = null) },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(if (ui.busy) "Syncing…" else "Sync now")
+                            }
+                            if (ui.busy) {
+                                OutlinedButton(onClick = { SyncCoordinator.cancelSync() }) {
+                                    Text("Cancel")
+                                }
+                            }
+                        }
+                        if (ui.busy) {
+                            if (ui.progressTotal > 0) {
+                                LinearProgressIndicator(
+                                    progress = {
+                                        (ui.progressCompleted.toFloat() / ui.progressTotal.toFloat())
+                                            .coerceIn(0f, 1f)
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            } else {
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            }
                         }
                         Text(ui.status, style = MaterialTheme.typography.bodyMedium)
                     }

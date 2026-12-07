@@ -15,8 +15,10 @@ import org.vaultsync.app.sync.LocalVault
 import org.vaultsync.app.sync.PathSafety
 import org.vaultsync.app.sync.SyncEngine
 import org.vaultsync.app.sync.SyncEntry
+import org.vaultsync.app.sync.SyncProgress
 import org.vaultsync.app.sync.SyncStateStore
 import java.io.ByteArrayInputStream
+import java.io.InputStream
 
 class SyncEngineTest {
     class L : LocalVault {
@@ -543,5 +545,64 @@ class SyncEngineTest {
         assertEquals(listOf("README.remote-conflict-1"), x.conflicts)
         PathSafety.rejectUnsafePathsAndCollisions(l.m.keys)
         PathSafety.rejectUnsafePathsAndCollisions(r.m.keys)
+    }
+
+    @Test
+    fun initialSyncSkipsDownloadsWhenBackendMatchesLocalContent() = runTest {
+        val l = L(); val s = S()
+        var downloadCalls = 0
+        val r = object : RemoteBackend {
+            override val id = "fast-hash"
+            val m = mutableMapOf<String, Pair<ByteArray, Int>>()
+            override suspend fun list(prefix: String) = m.map {
+                RemoteObject(it.key, it.value.first.size.toLong(), it.value.second.toString(), SyncEngine.sha256(it.value.first), it.value.second.toString())
+            }
+            override fun matchesLocalContent(remote: RemoteObject, openLocal: () -> InputStream): Boolean {
+                val localBytes = openLocal().use { it.readBytes() }
+                return SyncEngine.sha256(localBytes) == remote.contentHash
+            }
+            override suspend fun download(id: String): InputStream {
+                downloadCalls++
+                return ByteArrayInputStream(m[id]!!.first)
+            }
+            override suspend fun upload(id: String, bytes: ByteArray, expectedEtag: String?): RemoteObject {
+                val n = (m[id]?.second ?: 0) + 1
+                m[id] = bytes.copyOf() to n
+                return RemoteObject(id, bytes.size.toLong(), n.toString(), SyncEngine.sha256(bytes), n.toString())
+            }
+            override suspend fun delete(id: String, expectedEtag: String?) { m.remove(id) }
+        }
+        repeat(20) { i ->
+            val data = "same-note-$i".toByteArray()
+            l.m["n$i.md"] = data
+            r.m["n$i.md"] = data to 1
+        }
+        val rep = SyncEngine(l, r, s).sync()
+        assertEquals(0, downloadCalls)
+        assertEquals(0, rep.uploaded)
+        assertEquals(0, rep.downloaded)
+        assertTrue(rep.conflicts.isEmpty())
+        assertEquals(20, s.m.size)
+    }
+
+    @Test
+    fun parallelDownloadPrefetchAndProgressReporting() = runTest {
+        val l = L(); val r = R(); val s = S()
+        repeat(10) { i ->
+            r.m["notes/n$i.md"] = "content-$i".toByteArray() to 1
+        }
+        val phases = mutableListOf<SyncProgress.Phase>()
+        val rep = SyncEngine(l, r, s, downloadConcurrency = 4).sync(
+            onProgress = { phases += it.phase }
+        )
+        assertEquals(10, rep.downloaded)
+        assertEquals(10, l.m.size)
+        repeat(10) { i ->
+            assertEquals("content-$i", l.m["notes/n$i.md"]!!.decodeToString())
+        }
+        assertTrue(SyncProgress.Phase.LISTING_LOCAL in phases)
+        assertTrue(SyncProgress.Phase.LISTING_REMOTE in phases)
+        assertTrue(SyncProgress.Phase.PLANNING in phases)
+        assertTrue(SyncProgress.Phase.SYNCING in phases)
     }
 }

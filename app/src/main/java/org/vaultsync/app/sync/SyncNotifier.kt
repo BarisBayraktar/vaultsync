@@ -20,7 +20,8 @@ import org.vaultsync.app.R
 object SyncNotifier {
     private const val CHANNEL_STATUS = "vaultsync_status"
     private const val CHANNEL_ALERTS = "vaultsync_alerts"
-    private const val NOTIF_ID = 4101
+    private const val NOTIF_ID_PROGRESS = 4100
+    private const val NOTIF_ID_RESULT = 4101
 
     fun ensureChannels(context: Context) {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -51,23 +52,36 @@ object SyncNotifier {
         ) == PackageManager.PERMISSION_GRANTED
     }
 
-    fun showSyncing(context: Context, background: Boolean) {
+    fun showSyncing(
+        context: Context,
+        background: Boolean,
+        detail: String = "Checking vault changes…",
+        completed: Int = 0,
+        total: Int = 0
+    ) {
         if (!hasPermission(context)) return
         ensureChannels(context)
         val title = if (background) "VaultSync auto-syncing" else "VaultSync syncing"
+        val indeterminate = total <= 0
         val notif = NotificationCompat.Builder(context, CHANNEL_STATUS)
             .setSmallIcon(R.drawable.ic_stat_vaultsync)
             .setContentTitle(title)
-            .setContentText("Checking vault changes…")
+            .setContentText(detail)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setProgress(0, 0, true)
+            .setProgress(total.coerceAtLeast(0), completed.coerceIn(0, total.coerceAtLeast(0)), indeterminate)
             .setContentIntent(openAppIntent(context))
             .build()
-        notifySafe(context, notif)
+        notifySafe(context, NOTIF_ID_PROGRESS, notif)
+    }
+
+    fun dismissProgress(context: Context) {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        runCatching { nm.cancel(NOTIF_ID_PROGRESS) }
     }
 
     fun showSuccess(context: Context, report: SyncReport, background: Boolean) {
+        dismissProgress(context)
         if (!hasPermission(context)) return
         ensureChannels(context)
         val totalChanges = report.uploaded + report.downloaded + report.deletedLocal + report.deletedRemote
@@ -86,10 +100,11 @@ object SyncNotifier {
             .setAutoCancel(true)
             .setContentIntent(openAppIntent(context))
             .build()
-        notifySafe(context, notif)
+        notifySafe(context, NOTIF_ID_RESULT, notif)
     }
 
     fun showBlockedDeletions(context: Context, deletionCount: Int) {
+        dismissProgress(context)
         if (!hasPermission(context)) return
         ensureChannels(context)
         val notif = NotificationCompat.Builder(context, CHANNEL_ALERTS)
@@ -99,10 +114,11 @@ object SyncNotifier {
             .setAutoCancel(true)
             .setContentIntent(openAppIntent(context))
             .build()
-        notifySafe(context, notif)
+        notifySafe(context, NOTIF_ID_RESULT, notif)
     }
 
     fun showAttention(context: Context, title: String, message: String) {
+        dismissProgress(context)
         if (!hasPermission(context)) return
         ensureChannels(context)
         val notif = NotificationCompat.Builder(context, CHANNEL_ALERTS)
@@ -112,7 +128,7 @@ object SyncNotifier {
             .setAutoCancel(true)
             .setContentIntent(openAppIntent(context))
             .build()
-        notifySafe(context, notif)
+        notifySafe(context, NOTIF_ID_RESULT, notif)
     }
 
     private fun openAppIntent(context: Context): PendingIntent {
@@ -127,8 +143,8 @@ object SyncNotifier {
         )
     }
 
-    private fun notifySafe(context: Context, notification: android.app.Notification) {
+    private fun notifySafe(context: Context, id: Int, notification: android.app.Notification) {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        runCatching { nm.notify(NOTIF_ID, notification) }
+        runCatching { nm.notify(id, notification) }
     }
 }
