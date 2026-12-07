@@ -4,7 +4,7 @@ VaultSync handles credentials and user files. Treat all security reports as pote
 
 ## Current status
 
-0.1.0-alpha is alpha software. The cryptographic format, Dropbox HTTP adapter, and sync engine have automated unit tests and initial live Dropbox testing, but have not yet received an independent third-party cryptographic audit or extended soak testing. Keep independent backups and test with a disposable vault.
+0.2.0-alpha is alpha software. The cryptographic format, Dropbox HTTP adapter, and sync engine have automated unit tests and initial live Dropbox testing, but have not yet received an independent third-party cryptographic audit or extended soak testing. Keep independent backups and test with a disposable vault.
 
 ## Security invariants
 

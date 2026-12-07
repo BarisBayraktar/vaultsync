@@ -1,8 +1,10 @@
 # VaultSync
 
+[![Get it on Obtainium](assets/badge_obtainium.svg)](https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22org.vaultsync.app%22%2C%22url%22%3A%22https%3A%2F%2Fcodefloe.com%2FBarisBayraktar%2Fvaultsync%22%2C%22author%22%3A%22BarisBayraktar%22%2C%22name%22%3A%22VaultSync%22%2C%22overrideSource%22%3A%22Codeberg%22%7D)
+
 FOSS, Google-services-free, bidirectional Android sync for Obsidian vaults. Designed for GrapheneOS and ordinary Android without Google Play Services.
 
-**Status: 0.1.0-alpha (first release). Keep independent backups of your vault.** Dropbox sync core, OAuth/PKCE, revision-conditional writes/deletes, conflict preservation, deletion circuit breaker, auto-sync, and the VSE3 encrypted-remote format (with PC CLI unpacker) are implemented and initial live Dropbox testing (plaintext & VSE3) has been performed on Android/GrapheneOS. Independent security review and longer-term soak testing are still required before a stable release.
+**Status: 0.2.0-alpha. Keep independent backups of your vault.** Dropbox sync core, OAuth/PKCE, revision-conditional writes/deletes, conflict preservation, deletion circuit breaker, auto-sync, and the VSE3 encrypted-remote format (with PC CLI unpacker) are implemented and initial live Dropbox testing (plaintext & VSE3) has been performed on Android/GrapheneOS. Independent security review and longer-term soak testing are still required before a stable release.
 
 ## Privacy properties
 
@@ -83,6 +85,19 @@ It prompts for your passphrase securely (or reads `VAULTSYNC_SECRET` from the en
 
 Architecture targets Dropbox, Nextcloud/WebDAV, S3-compatible storage, SFTP, Proton Drive, MEGA, pCloud, Icedrive, Filen, and CryptDrive. Dropbox is the first native implementation.
 
+## APK Signature Verification
+
+Official CodeFloe releases are signed with a pinned RSA-4096 certificate (`CN=VaultSync, O=BarisBayraktar, C=TR`):
+
+- **Certificate SHA-256 fingerprint:**
+  `BA:C3:72:82:A4:12:CB:BA:7E:B2:35:87:7F:E8:27:F1:FB:AF:6B:9A:E0:FE:56:F2:A5:AA:52:84:C6:66:EF:6F`
+
+Verify a downloaded APK with:
+
+```bash
+apksigner verify --print-certs VaultSync-v0.2.0-alpha-release.apk
+```
+
 ## Build
 
 Requirements: JDK 21, Android SDK 37, Gradle 9.6.0 (AGP 9.5.0). The repository intentionally does not vendor Gradle binaries.
@@ -91,6 +106,7 @@ Requirements: JDK 21, Android SDK 37, Gradle 9.6.0 (AGP 9.5.0). The repository i
 gradle testDebugUnitTest
 gradle lintDebug
 gradle assembleDebug
+gradle assembleRelease # R8 code & resource shrinking
 ```
 
 ## License

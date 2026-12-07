@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="180" height="54" viewBox="0 0 180 54" role="img" aria-label="Get it on Obtainium">
+  <rect x="1" y="1" width="178" height="52" rx="9" fill="#141414" stroke="#5A5A5A" stroke-width="1.5"/>
+  <circle cx="29" cy="27" r="14" fill="#8E52F5"/>
+  <path d="M29 19v11m0 0l-4.5-4.5M29 30l4.5-4.5M22.5 34h13" fill="none" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="52" y="21" fill="#D4D4D4" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="9.5" font-weight="600" letter-spacing="0.6">GET IT ON</text>
+  <text x="52" y="38.5" fill="#FFFFFF" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="18.5" font-weight="700">Obtainium</text>
+</svg>
