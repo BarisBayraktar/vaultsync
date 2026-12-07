@@ -510,6 +510,13 @@ object SyncCoordinator {
                             "not synced: ${report.skippedTooLarge.take(3).joinToString()}" +
                             (if (report.skippedTooLarge.size > 3) "…" else "")
                     }
+                    val unsupportedNote = if (report.skippedUnsupported.isEmpty()) {
+                        ""
+                    } else {
+                        " ${report.skippedUnsupported.size} file(s) skipped (unsupported Android filename): " +
+                            report.skippedUnsupported.take(3).joinToString() +
+                            (if (report.skippedUnsupported.size > 3) "…" else "")
+                    }
                     _state.update {
                         it.copy(
                             busy = false,
@@ -519,7 +526,7 @@ object SyncCoordinator {
                             completedRuns = it.completedRuns + 1,
                             status = if (report.blocked) {
                                 "STOPPED: this sync would delete ${report.pendingDeletions.size} files. " +
-                                    "Review the list below." + tooLarge
+                                    "Review the list below." + tooLarge + unsupportedNote
                             } else {
                                 "Done: ↑${report.uploaded} ↓${report.downloaded}, " +
                                     "conflicts ${report.conflicts.size}, " +
@@ -530,7 +537,7 @@ object SyncCoordinator {
                                         } else {
                                             ""
                                         }
-                                        ) + tooLarge
+                                        ) + tooLarge + unsupportedNote
                             }
                         )
                     }
@@ -657,6 +664,11 @@ object SyncCoordinator {
                 }
             } else {
                 SyncNotifier.showSuccess(ctx, report, background = true)
+                val unsupportedNote = if (report.skippedUnsupported.isEmpty()) {
+                    ""
+                } else {
+                    ", ${report.skippedUnsupported.size} skipped (unsupported filename)"
+                }
                 _state.update {
                     it.copy(
                         busy = false,
@@ -665,7 +677,7 @@ object SyncCoordinator {
                         completedRuns = it.completedRuns + 1,
                         status = "Auto-sync done: ↑${report.uploaded} ↓${report.downloaded}, " +
                             "conflicts ${report.conflicts.size}, " +
-                            "deletions ${report.deletedLocal + report.deletedRemote}"
+                            "deletions ${report.deletedLocal + report.deletedRemote}" + unsupportedNote
                     )
                 }
             }

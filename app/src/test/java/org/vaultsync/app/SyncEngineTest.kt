@@ -605,4 +605,41 @@ class SyncEngineTest {
         assertTrue(SyncProgress.Phase.PLANNING in phases)
         assertTrue(SyncProgress.Phase.SYNCING in phases)
     }
+
+    @Test
+    fun smartEnvCacheDirectoryIsExcludedByDefault() = runTest {
+        val l = L(); val r = R(); val s = S()
+        r.m[".smart-env/multi/foo_\"quote\"_md.ajson"] = "embed".toByteArray() to 1
+        r.m["Notes/Keep.md"] = "hello".toByteArray() to 1
+        val rep = SyncEngine(l, r, s).sync()
+        assertEquals(1, rep.downloaded)
+        assertEquals(setOf("Notes/Keep.md"), l.m.keys)
+        assertTrue(".smart-env/multi/foo_\"quote\"_md.ajson" in r.m)
+    }
+
+    @Test
+    fun unsupportedLocalFilenamesAreSkippedWithoutAbortingSync() = runTest {
+        val l = object : LocalVault {
+            val m = mutableMapOf<String, ByteArray>()
+            override fun list() = m.keys.toSet()
+            override fun read(path: String) = m[path]!!
+            override fun writeAtomic(path: String, bytes: ByteArray) {
+                require(canStorePath(path)) { "unsupported: $path" }
+                m[path] = bytes.copyOf()
+            }
+            override fun delete(path: String) { m.remove(path) }
+            override fun canStorePath(path: String) = path.none { it in "\"*:<>?|" }
+        }
+        val r = R(); val s = S()
+        r.m["Notes/Bad \"Quote\" Name.md"] = "quoted".toByteArray() to 1
+        r.m["Notes/Good.md"] = "ok".toByteArray() to 1
+        val rep = SyncEngine(l, r, s).sync()
+        assertEquals(1, rep.downloaded)
+        assertEquals(listOf("Notes/Bad \"Quote\" Name.md"), rep.skippedUnsupported)
+        assertEquals(setOf("Notes/Good.md"), l.m.keys)
+        // Must never delete the skipped remote file on subsequent syncs
+        val rep2 = SyncEngine(l, r, s).sync()
+        assertEquals(0, rep2.deletedRemote)
+        assertTrue("Notes/Bad \"Quote\" Name.md" in r.m)
+    }
 }

@@ -42,6 +42,9 @@ interface LocalVault {
     /** Metadata captured by the last [list] call, or null if the provider did not report it. */
     fun meta(path: String): LocalFileMeta? = null
 
+    /** Returns false if the local filesystem/SAF provider cannot store [path] (e.g. FAT-invalid chars). */
+    fun canStorePath(path: String): Boolean = true
+
     fun openRead(path: String): InputStream = ByteArrayInputStream(read(path))
 }
 
@@ -99,20 +102,31 @@ data class SyncReport(
     /** When [blocked]: exactly what would have been deleted. Pass it back as approval to proceed. */
     val pendingDeletions: DeletionPlan = DeletionPlan.EMPTY,
     /** Files left untouched because they exceed the configured size limit. */
-    val skippedTooLarge: List<String> = emptyList()
+    val skippedTooLarge: List<String> = emptyList(),
+    /** Remote files skipped because their name cannot be stored on Android shared storage (e.g. `"*:<>?|`). */
+    val skippedUnsupported: List<String> = emptyList()
 )
 
 object SyncFilters {
     /**
-     * Per-device Obsidian UI state that is rewritten on every app open. Syncing it only produces
-     * conflict copies. Excluded paths are never uploaded, downloaded or deleted.
+     * Per-device Obsidian UI state and local plugin embedding caches that are regenerated per device
+     * (and often contain thousands of files or Android-invalid characters). Excluded paths are
+     * never uploaded, downloaded, or deleted.
      */
     private val DEFAULT_EXCLUDED = setOf(
         ".obsidian/workspace.json",
         ".obsidian/workspace-mobile.json"
     )
 
-    fun isExcludedByDefault(path: String): Boolean = PathSafety.foldKey(path) in DEFAULT_EXCLUDED
+    private val DEFAULT_EXCLUDED_DIRS = setOf(
+        ".smart-env"
+    )
+
+    fun isExcludedByDefault(path: String): Boolean {
+        val folded = PathSafety.foldKey(path)
+        if (folded in DEFAULT_EXCLUDED) return true
+        return DEFAULT_EXCLUDED_DIRS.any { dir -> folded == dir || folded.startsWith("$dir/") }
+    }
 }
 
 /**
@@ -181,6 +195,7 @@ class SyncEngine(
         val deferredStatePuts = mutableListOf<Pair<String?, SyncEntry>>()
         val deferredStateRemovals = mutableListOf<String>()
         val tooLarge = mutableListOf<String>()
+        val unsupported = mutableListOf<String>()
 
         val allKeys = (priorByKey.keys + localByKey.keys + remoteByKey.keys).toSortedSet()
         val totalKeys = allKeys.size
@@ -235,6 +250,12 @@ class SyncEngine(
 
             val localPath = ln ?: ro?.let { localNameFor(localDirs, it.id) } ?: old!!.path
             val remotePath = ro?.id ?: ln ?: old!!.path
+
+            if (!lex && rex && !local.canStorePath(localPath)) {
+                unsupported += remotePath
+                onProgress(SyncProgress(SyncProgress.Phase.PLANNING, checkedKeys, totalKeys))
+                continue
+            }
 
             if (old == null) {
                 var prefetched: ByteArray? = null
@@ -312,7 +333,8 @@ class SyncEngine(
                 0, 0, 0, 0, emptyList(),
                 blocked = true,
                 pendingDeletions = plan,
-                skippedTooLarge = tooLarge
+                skippedTooLarge = tooLarge,
+                skippedUnsupported = unsupported
             )
         }
 
@@ -520,7 +542,8 @@ class SyncEngine(
             up, dn, dl, dr, cf,
             blocked = false,
             deferred = deferred,
-            skippedTooLarge = tooLarge
+            skippedTooLarge = tooLarge,
+            skippedUnsupported = unsupported
         )
     }
 

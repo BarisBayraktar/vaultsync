@@ -80,6 +80,12 @@ class SafLocalVault(context: Context, private val tree: Uri) : LocalVault {
         return verifiedFileUri(path) != null
     }
 
+    override fun canStorePath(path: String): Boolean =
+        path.split('/').all { seg ->
+            seg.none { it in FAT_INVALID_CHARS } &&
+                seg.toByteArray(Charsets.UTF_8).size <= MAX_NAME_BYTES
+        }
+
     override fun writeAtomic(path: String, bytes: ByteArray) {
         PathSafety.requireValidVaultPath(path)
         val parts = path.split('/')
