@@ -24,8 +24,6 @@ FOSS, Google-services-free, bidirectional Android sync for Obsidian vaults. Desi
 
 ### Quick start
 
-VaultSync uses Dropbox OAuth 2.0 + PKCE with a bundled public **App key** (never an app secret), so you can connect directly without a Dropbox developer account:
-
 1. Install the VaultSync APK.
 2. Tap **Connect Dropbox** and approve access in your browser. *(On GrapheneOS or with a firewall/VPN, make sure **Network** access is allowed for both your browser and VaultSync.)*
 3. Tap **Choose Obsidian vault** and pick your local vault folder.
@@ -38,12 +36,9 @@ VaultSync uses Dropbox OAuth 2.0 + PKCE with a bundled public **App key** (never
 
 For least privilege, the bundled Dropbox app uses **App folder** access—Dropbox strictly confines VaultSync to `/Apps/<AppName>/` so it can never see or touch the rest of your Dropbox.
 
-- **Recommended (keeps App-folder isolation):** Move your existing `Obsidian Vault` into `/Apps/<AppName>/Obsidian Vault` in Dropbox, reopen it from that folder in desktop Obsidian, then tap **Browse existing Dropbox folders** in VaultSync and select it.
-- **Keep your vault in your Dropbox root (`/Obsidian Vault`):** Create your own Dropbox app with **Full Dropbox** access using the steps below.
-
 ### Optional: Use your own Dropbox App Key (no rebuild required)
 
-If you want **Full Dropbox** access (to sync folders outside `/Apps/...`), prefer your own app registration, or installed a custom build without a bundled key:
+If you want **Full Dropbox** access (to sync folders outside `/Apps/...`), prefer your own app registration, or have installed a custom build without a bundled key:
 
 1. In [Dropbox App Console](https://www.dropbox.com/developers/apps), click **Create app** → **Scoped access**.
 2. Choose **App folder** (least privilege) or **Full Dropbox** (access any folder in your Dropbox).
@@ -56,7 +51,7 @@ If you want **Full Dropbox** access (to sync folders outside `/Apps/...`), prefe
 
 ## Encrypted remote
 
-VSE3 deliberately does not use the Signal messaging protocol. Signal's ratchet is designed for conversations, while a vault must remain recoverable years later. VSE3 uses Signal-like principles—modern authenticated encryption, key separation, compromise containment, no server-held plaintext keys—without destructive message-key erasure.
+VSE3 uses Signal-like principles—modern authenticated encryption, key separation, compromise containment, no server-held plaintext keys—without destructive message-key erasure.
 
 Remote layout:
 
@@ -71,7 +66,7 @@ The provider can still observe unavoidable metadata such as account identity, IP
 
 ### Opening a vault on PC
 
-- **Direct sync with Obsidian on PC (like Dropsync):** Turn **Encrypted Remote (VSE3)** OFF and select your existing Dropbox vault folder (e.g. `Obsidian Vault`) using **Browse existing Dropbox folders**. *(Note: to browse folders in your Dropbox root outside `/Apps/<app>/`, your Dropbox app must use **Full Dropbox** access rather than **App folder** access.)*
+- **Direct sync with Obsidian on PC:** Turn **Encrypted Remote (VSE3)** OFF and select your existing Dropbox vault folder (e.g. `Obsidian Vault`) using **Browse existing Dropbox folders**. *(Note: to browse folders in your Dropbox root outside `/Apps/<app>/`, your Dropbox app must use **Full Dropbox** access rather than **App folder** access.)*
 - **Opening an encrypted (VSE3) vault on PC:** Download the encrypted folder from Dropbox (containing `.vaultsync/header.v3`, `.vaultsync/manifest.v3`, and `.vaultsync/objects/`) and decrypt it into a local Obsidian folder with:
 
 ```bash
@@ -82,7 +77,7 @@ Pass `-Precovery=true` (with `VAULTSYNC_SECRET='VS3-...'`) to unpack using a rec
 
 ## Providers
 
-Architecture targets Dropbox, Nextcloud/WebDAV, S3-compatible storage, SFTP, Proton Drive, MEGA, pCloud, Icedrive, Filen, and CryptDrive. Dropbox is the first native implementation. Google Drive is intentionally excluded. A provider is not advertised as working until its adapter and destructive-sync tests exist.
+Architecture targets Dropbox, Nextcloud/WebDAV, S3-compatible storage, SFTP, Proton Drive, MEGA, pCloud, Icedrive, Filen, and CryptDrive. Dropbox is the first native implementation.
 
 ## Build
 
