@@ -1,6 +1,6 @@
 # VaultSync
 
-[![Get it on Obtainium](assets/badge_obtainium.svg)](https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22org.vaultsync.app%22%2C%22url%22%3A%22https%3A%2F%2Fcodefloe.com%2FBarisBayraktar%2Fvaultsync%22%2C%22author%22%3A%22BarisBayraktar%22%2C%22name%22%3A%22VaultSync%22%2C%22overrideSource%22%3A%22Codeberg%22%7D)
+[![Get it on Obtainium](assets/badge_obtainium.svg)](https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22org.vaultsync.app%22%2C%22url%22%3A%22https%3A%2F%2Fcodefloe.com%2FBarisBayraktar%2Fvaultsync%22%2C%22author%22%3A%22BarisBayraktar%22%2C%22name%22%3A%22VaultSync%22%2C%22overrideSource%22%3A%22Codeberg%22%7D) [![Get it on F-Droid](assets/badge_fdroid.svg)](https://f-droid.org/packages/org.vaultsync.app/)
 
 FOSS, Google-services-free, bidirectional Android sync for Obsidian vaults. Designed for GrapheneOS and ordinary Android without Google Play Services.
 
