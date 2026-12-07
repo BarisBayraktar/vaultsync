@@ -1,0 +1,16 @@
+VaultSync is a FOSS, Google-services-free, bidirectional Android sync client for Obsidian vaults, designed for GrapheneOS and standard Android without Google Play Services.
+
+Features:
+- Bidirectional Dropbox sync via OAuth 2.0 + PKCE (no embedded client secret, no Dropbox SDK)
+- Least-privilege App Folder isolation by default, plus optional custom Dropbox App Key support in-app
+- Optional zero-knowledge encrypted remote (VSE3): Argon2id KDF, ChaCha20-Poly1305 AEAD, random 256-bit vault master key, encrypted manifest with rollback protection, opaque object IDs, offline VS3 recovery codes, and a standalone zero-Java PC unpacker
+- Background Auto-sync (WorkManager, 15 min to 6 hours, optional Wi-Fi only) with privacy-safe progress and status notifications
+- Conflict preservation (never silently overwrites simultaneous edits) and a >10% deletion-wave safety guard with per-file review and safe baseline reset
+- Fast zero-download initial matching via Dropbox content_hash and 4-way parallel downloads
+- Android Storage Access Framework (SAF) vault access only — no broad storage permission
+- Material You dynamic light/dark theme (10% darkened dark surfaces) and local redacted crash log
+
+Privacy:
+- No analytics, ads, Firebase, Crashlytics, Google Play Services, or Google Drive
+- Cleartext HTTP disabled, Android cloud backups and device transfers excluded
+- Refresh tokens and optional cached vault keys are encrypted with non-exportable Android Keystore keys; access tokens stay in memory only

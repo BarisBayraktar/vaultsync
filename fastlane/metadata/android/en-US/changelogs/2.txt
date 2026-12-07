@@ -1,0 +1,5 @@
+- Background Auto-sync (WorkManager, 15m–6h, Wi-Fi only) & live progress notifications with Cancel
+- Material You theme (10% darker dark surfaces), adaptive/monochrome icon, Dropbox folder picker & passphrase generator
+- Fast zero-download initial Dropbox content_hash matching, 4-way parallel downloads & 5xx upload retries
+- Safe baseline reset recovery, .smart-env/ exclusion, non-fatal unsupported filename skipping & local redacted crash log
+- Standalone Python VSE3 PC unpacker & R8 shrinking

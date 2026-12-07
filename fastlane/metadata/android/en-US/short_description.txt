@@ -1,0 +1,1 @@
+Private, Google-free bidirectional Obsidian vault sync with optional VSE3 E2EE.

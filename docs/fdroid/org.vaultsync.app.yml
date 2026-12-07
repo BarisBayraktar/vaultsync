@@ -1,0 +1,33 @@
+Categories:
+  - Writing
+  - Internet
+License: GPL-3.0-or-later
+AuthorName: BarisBayraktar
+SourceCode: https://codefloe.com/BarisBayraktar/vaultsync
+IssueTracker: https://codefloe.com/BarisBayraktar/vaultsync/issues
+Changelog: https://codefloe.com/BarisBayraktar/vaultsync/releases
+
+AntiFeatures:
+  NonFreeNet:
+    en-US: Connects to Dropbox, a proprietary cloud storage service, to synchronize vaults.
+
+AutoName: VaultSync
+
+RepoType: git
+Repo: https://codefloe.com/BarisBayraktar/vaultsync.git
+
+Binaries: https://codefloe.com/BarisBayraktar/vaultsync/releases/download/v%v/VaultSync-v%v-release.apk
+AllowedAPKSigningKeys: bac37282a412cbba7eb235877fe827f1fbaf6b9ae0fe56f2a5aa5284c666ef6f
+
+Builds:
+  - versionName: 0.2.0-alpha
+    versionCode: 2
+    commit: v0.2.0-alpha
+    subdir: app
+    gradle:
+      - yes
+
+AutoUpdateMode: Version v%v
+UpdateCheckMode: Tags
+CurrentVersion: 0.2.0-alpha
+CurrentVersionCode: 2
