@@ -20,14 +20,14 @@ Binaries: https://codefloe.com/BarisBayraktar/vaultsync/releases/download/v%v/Va
 AllowedAPKSigningKeys: bac37282a412cbba7eb235877fe827f1fbaf6b9ae0fe56f2a5aa5284c666ef6f
 
 Builds:
-  - versionName: 0.2.0-alpha
-    versionCode: 2
-    commit: v0.2.0-alpha
+  - versionName: 0.2.1-alpha
+    versionCode: 3
+    commit: v0.2.1-alpha
     subdir: app
     gradle:
       - yes
 
 AutoUpdateMode: Version v%v
 UpdateCheckMode: Tags
-CurrentVersion: 0.2.0-alpha
-CurrentVersionCode: 2
+CurrentVersion: 0.2.1-alpha
+CurrentVersionCode: 3

@@ -1,0 +1,3 @@
+- Fixed R8 release startup crash (NoSuchMethodException on WorkDatabase_Impl.<init> under AGP 9 / R8 full mode)
+- Preserved reflection constructors for Room databases, WorkManager workers/mergers, and AndroidX Startup initializers
+- Added F-Droid Fastlane metadata and Gradle wrapper properties
