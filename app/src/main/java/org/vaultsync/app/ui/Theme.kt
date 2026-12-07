@@ -2,6 +2,7 @@ package org.vaultsync.app.ui
 
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -9,7 +10,26 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
+
+private const val DARK_SURFACE_DARKEN_FRACTION = 0.10f
+
+private fun Color.darken(fraction: Float): Color = lerp(this, Color.Black, fraction)
+
+private fun ColorScheme.darkenDarkSurfaces(fraction: Float = DARK_SURFACE_DARKEN_FRACTION): ColorScheme =
+    copy(
+        background = background.darken(fraction),
+        surface = surface.darken(fraction),
+        surfaceDim = surfaceDim.darken(fraction),
+        surfaceBright = surfaceBright.darken(fraction),
+        surfaceContainerLowest = surfaceContainerLowest.darken(fraction),
+        surfaceContainerLow = surfaceContainerLow.darken(fraction),
+        surfaceContainer = surfaceContainer.darken(fraction),
+        surfaceContainerHigh = surfaceContainerHigh.darken(fraction),
+        surfaceContainerHighest = surfaceContainerHighest.darken(fraction),
+        surfaceVariant = surfaceVariant.darken(fraction)
+    )
 
 private val ObsidianDarkScheme = darkColorScheme(
     primary = Color(0xFFC4B5FD),
@@ -52,13 +72,14 @@ fun VaultSyncTheme(
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
-    val colorScheme = when {
+    val baseScheme = when {
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         }
         darkTheme -> ObsidianDarkScheme
         else -> ObsidianLightScheme
     }
+    val colorScheme = if (darkTheme) baseScheme.darkenDarkSurfaces() else baseScheme
     MaterialTheme(
         colorScheme = colorScheme,
         content = content

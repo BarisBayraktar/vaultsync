@@ -65,8 +65,19 @@ jobs:
           DROPBOX_APP_KEY: ${{ secrets.DROPBOX_APP_KEY }}
         run: gradle assembleDebug
 
+      - name: Verify R8 release build
+        env:
+          DROPBOX_APP_KEY: ${{ secrets.DROPBOX_APP_KEY }}
+        run: gradle assembleRelease
+
       - name: Upload debug APK
         uses: forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e # v4
         with:
           name: VaultSync-debug
           path: app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Upload release unsigned APK (R8)
+        uses: forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e # v4
+        with:
+          name: VaultSync-release-unsigned
+          path: app/build/outputs/apk/release/app-release-unsigned.apk
