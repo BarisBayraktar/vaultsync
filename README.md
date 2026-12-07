@@ -67,13 +67,17 @@ The provider can still observe unavoidable metadata such as account identity, IP
 ### Opening a vault on PC
 
 - **Direct sync with Obsidian on PC:** Turn **Encrypted Remote (VSE3)** OFF and select your existing Dropbox vault folder (e.g. `Obsidian Vault`) using **Browse existing Dropbox folders**. *(Note: to browse folders in your Dropbox root outside `/Apps/<app>/`, your Dropbox app must use **Full Dropbox** access rather than **App folder** access.)*
-- **Opening an encrypted (VSE3) vault on PC:** Download the encrypted folder from Dropbox (containing `.vaultsync/header.v3`, `.vaultsync/manifest.v3`, and `.vaultsync/objects/`) and decrypt it into a local Obsidian folder with:
+- **Opening an encrypted (VSE3) vault on PC (no Java/Android SDK required):** Download the encrypted folder from Dropbox (containing `.vaultsync/header.v3`, `.vaultsync/manifest.v3`, and `.vaultsync/objects/`) and decrypt it with the standalone Python CLI:
 
 ```bash
-VAULTSYNC_SECRET='your-passphrase' gradle :app:unpackVse3 -Psrc=/path/to/VaultSyncEncrypted -Pdst=/path/to/DecryptedVault
+pip install cryptography argon2-cffi
+python3 scripts/vaultsync-unpack.py /path/to/VaultSyncEncrypted /path/to/DecryptedVault
 ```
 
-Pass `-Precovery=true` (with `VAULTSYNC_SECRET='VS3-...'`) to unpack using a recovery code instead.
+It prompts for your passphrase securely (or reads `VAULTSYNC_SECRET` from the environment). Extra flags:
+- `--recovery` — unlock with a `VS3-...` recovery code instead of a passphrase
+- `--list` — list vault file paths without writing plaintext to disk
+- `--verify-only` — decrypt and verify every object's SHA-256 hash and AEAD tag without writing files
 
 ## Providers
 
