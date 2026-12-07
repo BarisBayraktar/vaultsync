@@ -7,8 +7,15 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.vaultsync.app.crypto.EncryptedManifestCodec
 import org.vaultsync.app.crypto.EncryptedVaultFormat
+import org.vaultsync.app.crypto.PassphraseGenerator
 import org.vaultsync.app.crypto.VaultEncryptedCodec
+import org.vaultsync.app.crypto.Vse3Unpacker
+import org.vaultsync.app.data.CrashLogStore
+import java.io.File
+import java.nio.file.Files
+import java.security.MessageDigest
 
 class CryptoTest {
     @Test
@@ -177,5 +184,76 @@ class CryptoTest {
         assertEquals(64, id.length)
         assertFalse(id == k.joinToString("") { "%02x".format(it) })
         assertFalse(id == EncryptedVaultFormat.vaultId(ByteArray(32) { 4 }))
+    }
+
+    @Test
+    fun passphraseGeneratorProducesDistinctStrongPassphrases() {
+        val a = PassphraseGenerator.generate()
+        val b = PassphraseGenerator.generate()
+        assertTrue(a.length >= 24)
+        assertFalse(a == b)
+        assertEquals(7, a.split('-').size)
+    }
+
+    @Test
+    fun vse3UnpackerRestoresEncryptedDirectoryWithPassphraseAndRecoveryCode() {
+        val root = Files.createTempDirectory("vse3-enc").toFile()
+        val outPass = Files.createTempDirectory("vse3-out-pass").toFile()
+        val outRec = Files.createTempDirectory("vse3-out-rec").toFile()
+        try {
+            val pass = "correct-horse-battery-staple".toCharArray()
+            val (header, master) = EncryptedVaultFormat.create(pass)
+            val recovery = EncryptedVaultFormat.recoveryCode(master)
+            val headerFile = File(root, EncryptedManifestCodec.HEADER)
+            headerFile.parentFile?.mkdirs()
+            headerFile.writeBytes(EncryptedVaultFormat.encodeHeader(header))
+
+            val entries = mutableListOf<EncryptedVaultFormat.ManifestEntry>()
+            VaultEncryptedCodec(master).use { codec ->
+                val objId = codec.newObjectId()
+                val ct = codec.encode("Notes/Hello.md", objId, "Merhaba Obsidian!".toByteArray())
+                val objFile = File(root, objId)
+                objFile.parentFile?.mkdirs()
+                objFile.writeBytes(ct)
+                val sha = MessageDigest.getInstance("SHA-256").digest(ct).joinToString("") { "%02x".format(it) }
+                entries += EncryptedVaultFormat.ManifestEntry("Notes/Hello.md", objId, "r1", "h1", sha)
+            }
+            File(root, EncryptedManifestCodec.MANIFEST).writeBytes(
+                EncryptedVaultFormat.encodeManifest(master, entries, generation = 1)
+            )
+            master.fill(0)
+
+            assertEquals(1, Vse3Unpacker.unpackDirectory(root, outPass, passphrase = pass))
+            assertEquals("Merhaba Obsidian!", File(outPass, "Notes/Hello.md").readText())
+
+            assertEquals(1, Vse3Unpacker.unpackDirectory(root, outRec, recoveryCode = recovery))
+            assertEquals("Merhaba Obsidian!", File(outRec, "Notes/Hello.md").readText())
+        } finally {
+            root.deleteRecursively()
+            outPass.deleteRecursively()
+            outRec.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun crashLogStoreAppendsAndRedactsSecrets() {
+        val dir = Files.createTempDirectory("crash-log-test").toFile()
+        try {
+            val file = File(dir, "crash.txt")
+            val secretErr = RuntimeException(
+                "Auth failed Bearer sl.secretToken123 code=xyz987 VS3-ABCDEFGHIJKLMNOPQRSTUVWXYZ123456"
+            )
+            CrashLogStore.append(file, "SYNC", secretErr, meta = "test")
+            val text = file.readText()
+            assertTrue(text.contains("[SYNC]"))
+            assertTrue(text.contains("Bearer [REDACTED]"))
+            assertTrue(text.contains("code=[REDACTED]"))
+            assertTrue(text.contains("VS3-[REDACTED]"))
+            assertFalse(text.contains("sl.secretToken123"))
+            assertFalse(text.contains("xyz987"))
+            assertFalse(text.contains("ABCDEFGHIJKLMNOPQRSTUVWXYZ123456"))
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 }

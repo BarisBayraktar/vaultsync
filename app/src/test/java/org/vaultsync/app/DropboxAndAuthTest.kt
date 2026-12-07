@@ -9,6 +9,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.vaultsync.app.auth.DropboxConfig
 import org.vaultsync.app.auth.DropboxOAuth
 import org.vaultsync.app.auth.DropboxSession
 import org.vaultsync.app.auth.SecretStore
@@ -290,6 +291,61 @@ class DropboxAndAuthTest {
             server.enqueue(MockResponse().setResponseCode(200).setBody("v2"))
             backend.download("a.md", "not-a-rev").close()
             assertEquals("/VaultSync/a.md", JSONObject(server.takeRequest().getHeader("Dropbox-API-Arg")!!).getString("path"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun dropboxConfigResolvesCustomOverDefaultAndValidatesFormat() {
+        assertEquals("defaultKey12345", DropboxConfig.resolveAppKey(null, "defaultKey12345"))
+        assertEquals("defaultKey12345", DropboxConfig.resolveAppKey("   ", "defaultKey12345"))
+        assertEquals("customKey99999", DropboxConfig.resolveAppKey(" customKey99999 ", "defaultKey12345"))
+        assertTrue(DropboxConfig.isValidAppKeyFormat("a1b2c3d4e5f6g7h"))
+        assertFalse(DropboxConfig.isValidAppKeyFormat("short"))
+        assertFalse(DropboxConfig.isValidAppKeyFormat("has space 12345"))
+        assertFalse(DropboxConfig.isValidAppKeyFormat("bad/key?param=1"))
+        assertEquals("Obsidian Vault", DropboxConfig.normalizeRemoteFolder("/Obsidian Vault/"))
+        assertEquals("Sub/Vault", DropboxConfig.normalizeRemoteFolder("\\Sub\\Vault\\"))
+        assertEquals("", DropboxConfig.normalizeRemoteFolder(" / "))
+    }
+
+    @Test
+    fun dropboxListFoldersFetchesOnlySubfoldersWithPagination() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val base = server.url("").toString().removeSuffix("/")
+            val backend = DropboxBackend(
+                accessTokenProvider = { "tok" },
+                root = "",
+                client = OkHttpClient(),
+                apiBase = base,
+                contentBase = base
+            )
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """{
+                        "entries":[
+                            {".tag":"folder","path_display":"/Obsidian Vault","path_lower":"/obsidian vault"},
+                            {".tag":"file","path_display":"/readme.md","path_lower":"/readme.md","size":10}
+                        ],
+                        "cursor":"c1",
+                        "has_more":true
+                    }"""
+                )
+            )
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """{
+                        "entries":[
+                            {".tag":"folder","path_display":"/Archive","path_lower":"/archive"}
+                        ],
+                        "has_more":false
+                    }"""
+                )
+            )
+            assertEquals(listOf("Archive", "Obsidian Vault"), backend.listFolders(""))
         } finally {
             server.shutdown()
         }

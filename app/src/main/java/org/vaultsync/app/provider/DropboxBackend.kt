@@ -35,6 +35,43 @@ class DropboxBackend(
 
     override val id: String = "dropbox"
 
+    /**
+     * Lists direct child folders under [folderPath] (blank = account root or App Folder root).
+     * Used by the UI folder browser so users can pick an existing Dropbox folder like "Obsidian Vault".
+     */
+    suspend fun listFolders(folderPath: String = ""): List<String> = withContext(Dispatchers.IO) {
+        val cleanPath = folderPath.trim().trim('/')
+        val apiPath = if (cleanPath.isEmpty()) "" else "/$cleanPath"
+        val out = mutableListOf<String>()
+        var cursor: String? = null
+        do {
+            val ep = if (cursor == null) "$apiBase/files/list_folder" else "$apiBase/files/list_folder/continue"
+            val body = if (cursor == null) {
+                JSONObject()
+                    .put("path", apiPath)
+                    .put("recursive", false)
+                    .put("include_deleted", false)
+            } else {
+                JSONObject().put("cursor", cursor)
+            }
+            val j = postJson(ep, body)
+            val entries = j.getJSONArray("entries")
+            for (i in 0 until entries.length()) {
+                val e = entries.getJSONObject(i)
+                if (e.optString(".tag") != "folder") continue
+                val display = if (!e.isNull("path_display")) {
+                    e.optString("path_display").ifBlank { e.getString("path_lower") }
+                } else {
+                    e.getString("path_lower")
+                }
+                val normalized = display.trim('/')
+                if (normalized.isNotEmpty()) out += normalized
+            }
+            cursor = if (j.optBoolean("has_more")) j.getString("cursor") else null
+        } while (cursor != null)
+        out.sortedBy { it.lowercase() }
+    }
+
     override suspend fun list(prefix: String): List<RemoteObject> = withContext(Dispatchers.IO) {
         ensureRoot()
         val out = mutableListOf<RemoteObject>()
