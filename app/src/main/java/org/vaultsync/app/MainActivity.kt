@@ -420,7 +420,8 @@ object SyncCoordinator {
         passphrase: CharArray,
         confirmPassphrase: CharArray?,
         rememberKeyForAutoSync: Boolean,
-        approvedDeletions: DeletionPlan? = null
+        approvedDeletions: DeletionPlan? = null,
+        resetBaseline: Boolean = false
     ) {
         val ctx = appContext ?: return
         if (_state.value.busy) {
@@ -486,6 +487,9 @@ object SyncCoordinator {
                         raw
                     }
                     val stateKey = stateStoreKey(tree, encrypted, normalizedFolder)
+                    if (resetBaseline) {
+                        SyncStateStores.clear(ctx, stateKey)
+                    }
                     val report = SyncEngine(
                         SafLocalVault(ctx, tree),
                         backend,
@@ -525,7 +529,8 @@ object SyncCoordinator {
                             pendingDeletions = report.pendingDeletions.takeIf { report.blocked },
                             completedRuns = it.completedRuns + 1,
                             status = if (report.blocked) {
-                                "STOPPED: this sync would delete ${report.pendingDeletions.size} files. " +
+                                "STOPPED: this sync would delete ${report.pendingDeletions.size} files " +
+                                    "(local: ${report.localCount}, cloud: ${report.remoteCount}). " +
                                     "Review the list below." + tooLarge + unsupportedNote
                             } else {
                                 "Done: ↑${report.uploaded} ↓${report.downloaded}, " +
@@ -971,7 +976,7 @@ fun VaultSyncApp(connectDropbox: () -> Unit) {
         }
     }
 
-    fun triggerSync(approved: DeletionPlan?) {
+    fun triggerSync(approved: DeletionPlan?, resetBaseline: Boolean = false) {
         val tree = vault ?: return
         val chars = pass.toCharArray()
         val confirmChars = confirmPass.takeIf { it.isNotEmpty() }?.toCharArray()
@@ -982,7 +987,8 @@ fun VaultSyncApp(connectDropbox: () -> Unit) {
             passphrase = chars,
             confirmPassphrase = confirmChars,
             rememberKeyForAutoSync = rememberKeyForAutoSync,
-            approvedDeletions = approved
+            approvedDeletions = approved,
+            resetBaseline = resetBaseline
         )
     }
 
@@ -1577,11 +1583,24 @@ fun VaultSyncApp(connectDropbox: () -> Unit) {
                                     Text("…and ${lines.size - MAX_LISTED_DELETIONS} more")
                                 }
                                 Text(
-                                    "Only these files will be deleted. If anything else would be " +
-                                        "deleted by the time you confirm, sync stops again.",
+                                    "If you cleared or replaced the local folder and want to keep all " +
+                                        "cloud files, tap \"Keep all & re-sync\" to reset the sync baseline " +
+                                        "without deleting anything.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    "Otherwise, \"Delete ${plan.size} and sync\" deletes only the listed " +
+                                        "files (if anything else would be deleted, sync stops again).",
                                     style = MaterialTheme.typography.bodySmall
                                 )
                                 Spacer(Modifier.height(4.dp))
+                                FilledTonalButton(
+                                    onClick = { triggerSync(approved = null, resetBaseline = true) },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Keep all & re-sync (reset baseline)")
+                                }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     OutlinedButton(onClick = { SyncCoordinator.dismissPendingDeletions() }) {
                                         Text("Cancel")

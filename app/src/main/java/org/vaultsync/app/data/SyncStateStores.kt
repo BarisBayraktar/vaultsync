@@ -24,6 +24,16 @@ object SyncStateStores {
         return store
     }
 
+    /** Clears the saved sync baseline for [vaultKey] without touching local or cloud files. */
+    fun clear(context: Context, vaultKey: String) {
+        val hash = sha256Hex(vaultKey)
+        val dir = File(context.noBackupFilesDir, "sync-state/$hash")
+        if (dir.exists()) {
+            JournalSyncStateStore(dir).replaceAll(emptyList())
+        }
+        context.getSharedPreferences("sync_$hash", Context.MODE_PRIVATE).edit().clear().commit()
+    }
+
     internal fun parseLegacy(json: String): List<SyncEntry> {
         val o = JSONObject(json)
         return o.keys().asSequence().map { k ->

@@ -104,7 +104,10 @@ data class SyncReport(
     /** Files left untouched because they exceed the configured size limit. */
     val skippedTooLarge: List<String> = emptyList(),
     /** Remote files skipped because their name cannot be stored on Android shared storage (e.g. `"*:<>?|`). */
-    val skippedUnsupported: List<String> = emptyList()
+    val skippedUnsupported: List<String> = emptyList(),
+    /** Diagnostic counts of non-excluded files observed during this run. */
+    val localCount: Int = 0,
+    val remoteCount: Int = 0
 )
 
 object SyncFilters {
@@ -334,7 +337,9 @@ class SyncEngine(
                 blocked = true,
                 pendingDeletions = plan,
                 skippedTooLarge = tooLarge,
-                skippedUnsupported = unsupported
+                skippedUnsupported = unsupported,
+                localCount = lp.size,
+                remoteCount = remoteObjects.size
             )
         }
 
@@ -543,7 +548,9 @@ class SyncEngine(
             blocked = false,
             deferred = deferred,
             skippedTooLarge = tooLarge,
-            skippedUnsupported = unsupported
+            skippedUnsupported = unsupported,
+            localCount = lp.size,
+            remoteCount = remoteObjects.size
         )
     }
 

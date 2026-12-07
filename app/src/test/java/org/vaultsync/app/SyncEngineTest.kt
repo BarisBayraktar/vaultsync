@@ -642,4 +642,29 @@ class SyncEngineTest {
         assertEquals(0, rep2.deletedRemote)
         assertTrue("Notes/Bad \"Quote\" Name.md" in r.m)
     }
+
+    @Test
+    fun resetBaselineRestoresMissingLocalFilesWithoutDeletingRemote() = runTest {
+        val l = L(); val r = R(); val s = S()
+        repeat(10) { i -> r.m["n$i.md"] = "note-$i".toByteArray() to 1 }
+        SyncEngine(l, r, s).sync()
+        assertEquals(10, l.m.size)
+
+        // Simulate clearing local folder while keeping old baseline -> deletion guard trips
+        l.m.clear()
+        val blocked = SyncEngine(l, r, s).sync()
+        assertTrue(blocked.blocked)
+        assertEquals(0, blocked.localCount)
+        assertEquals(10, blocked.remoteCount)
+        assertEquals(10, blocked.pendingDeletions.remote.size)
+
+        // Resetting baseline restores all 10 files from remote and deletes 0
+        s.m.clear()
+        val restored = SyncEngine(l, r, s).sync()
+        assertFalse(restored.blocked)
+        assertEquals(10, restored.downloaded)
+        assertEquals(0, restored.deletedRemote)
+        assertEquals(10, l.m.size)
+        assertEquals(10, r.m.size)
+    }
 }
