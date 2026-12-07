@@ -1,0 +1,297 @@
+package org.vaultsync.app
+
+import kotlinx.coroutines.test.runTest
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.vaultsync.app.auth.DropboxOAuth
+import org.vaultsync.app.auth.DropboxSession
+import org.vaultsync.app.auth.SecretStore
+import org.vaultsync.app.provider.DropboxBackend
+import org.vaultsync.app.provider.DropboxException
+
+class DropboxAndAuthTest {
+    class MemorySecretStore : SecretStore {
+        val m = mutableMapOf<String, String>()
+        override fun put(name: String, value: String) { m[name] = value }
+        override fun get(name: String): String? = m[name]
+        override fun clear(name: String) { m.remove(name) }
+    }
+
+    @Test
+    fun encodeHeaderArgEscapesNonAsciiForOkHttpAndDropbox() {
+        val raw = JSONObject().put("path", "/VaultSync/Notlar/İstanbul — ğüşöç.md").toString()
+        val encoded = DropboxBackend.encodeHeaderArg(raw)
+        assertTrue(encoded.all { it.code in 0x20..0x7E })
+        assertTrue(encoded.contains("\\u0130"))
+        assertTrue(encoded.contains("\\u2014"))
+        assertEquals("/VaultSync/Notlar/İstanbul — ğüşöç.md", JSONObject(encoded).getString("path"))
+    }
+
+    @Test
+    fun dropboxUploadAndDownloadSupportUnicodeAndRevisionModes() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val base = server.url("").toString().removeSuffix("/")
+            val backend = DropboxBackend(
+                accessTokenProvider = { "tok-1" },
+                root = "VaultSync",
+                client = OkHttpClient(),
+                apiBase = base,
+                contentBase = base
+            )
+
+            // 1. Add-only upload with Turkish Unicode filename
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """{"rev":"rev1","size":5,"content_hash":"h1"}"""
+                )
+            )
+            val created = backend.upload("Notlar/İstanbul — ğüşöç.md", "hello".toByteArray(), null)
+            assertEquals("rev1", created.revision)
+
+            val addReq = server.takeRequest()
+            assertEquals("/files/upload", addReq.path)
+            val addArgHeader = addReq.getHeader("Dropbox-API-Arg")!!
+            assertTrue(addArgHeader.all { it.code in 0x20..0x7E })
+            val addJson = JSONObject(addArgHeader)
+            assertEquals("add", addJson.getString("mode"))
+            assertTrue(addJson.getBoolean("strict_conflict"))
+            assertFalse(addJson.getBoolean("autorename"))
+            assertEquals("/VaultSync/Notlar/İstanbul — ğüşöç.md", addJson.getString("path"))
+
+            // 2. Revision-conditional update
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """{"rev":"rev2","size":7,"content_hash":"h2"}"""
+                )
+            )
+            val updated = backend.upload("Notlar/İstanbul — ğüşöç.md", "updated".toByteArray(), "rev1")
+            assertEquals("rev2", updated.revision)
+            val updReq = server.takeRequest()
+            val updJson = JSONObject(updReq.getHeader("Dropbox-API-Arg")!!)
+            val modeObj = updJson.getJSONObject("mode")
+            assertEquals("update", modeObj.getString(".tag"))
+            assertEquals("rev1", modeObj.getString("update"))
+
+            // 3. Download with Unicode path
+            server.enqueue(MockResponse().setResponseCode(200).setBody("updated"))
+            val downloaded = backend.download("Notlar/İstanbul — ğüşöç.md").use { it.readBytes().decodeToString() }
+            assertEquals("updated", downloaded)
+            val dlReq = server.takeRequest()
+            assertEquals("/files/download", dlReq.path)
+            assertEquals(
+                "/VaultSync/Notlar/İstanbul — ğüşöç.md",
+                JSONObject(dlReq.getHeader("Dropbox-API-Arg")!!).getString("path")
+            )
+
+            // 4. Revision-conditional delete sends parent_rev
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{"metadata":{}}"""))
+            backend.delete("Notlar/İstanbul — ğüşöç.md", "rev2")
+            val delReq = server.takeRequest()
+            assertEquals("/files/delete_v2", delReq.path)
+            val delJson = JSONObject(delReq.body.readUtf8())
+            assertEquals("rev2", delJson.getString("parent_rev"))
+            assertEquals("/VaultSync/Notlar/İstanbul — ğüşöç.md", delJson.getString("path"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun dropboxListPreservesCaseHandlesPaginationAndRejectsNonFolder409() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val base = server.url("").toString().removeSuffix("/")
+            val backend = DropboxBackend(
+                accessTokenProvider = { "tok-1" },
+                root = "VaultSync",
+                client = OkHttpClient(),
+                apiBase = base,
+                contentBase = base
+            )
+
+            // ensureRoot returns 409 folder conflict (ignored)
+            server.enqueue(
+                MockResponse().setResponseCode(409)
+                    .setBody("""{"error_summary":"path/conflict/folder/.."}""")
+            )
+            // Page 1
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """{
+                        "entries":[
+                            {".tag":"folder","path_display":"/VaultSync/Notes","path_lower":"/vaultsync/notes"},
+                            {".tag":"file","path_display":"/VaultSync/Notes/Alpha.md","path_lower":"/vaultsync/notes/alpha.md","size":10,"rev":"r1","content_hash":"c1"}
+                        ],
+                        "cursor":"cur-1",
+                        "has_more":true
+                    }"""
+                )
+            )
+            // Page 2
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """{
+                        "entries":[
+                            {".tag":"file","path_display":"/VaultSync/Beta.md","path_lower":"/vaultsync/beta.md","size":20,"rev":"r2","content_hash":"c2"}
+                        ],
+                        "cursor":"cur-2",
+                        "has_more":false
+                    }"""
+                )
+            )
+
+            val listed = backend.list()
+            assertEquals(listOf("Notes/Alpha.md", "Beta.md"), listed.map { it.id })
+
+            // Non-folder 409 (insufficient_space) MUST NOT be swallowed!
+            server.enqueue(
+                MockResponse().setResponseCode(409)
+                    .setBody("""{"error_summary":"path/insufficient_space/.."}""")
+            )
+            var threw = false
+            try {
+                backend.list()
+            } catch (e: DropboxException) {
+                threw = e.status == 409
+            }
+            assertTrue("Non-folder 409 must not be swallowed", threw)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun dropboxRetries401WithTokenRefreshAndHandlesBlankRoot() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val base = server.url("").toString().removeSuffix("/")
+            var tokenVersion = 1
+            var invalidated = false
+            val backend = DropboxBackend(
+                accessTokenProvider = { "tok-$tokenVersion" },
+                root = "",
+                client = OkHttpClient(),
+                onUnauthorized = {
+                    invalidated = true
+                    tokenVersion = 2
+                },
+                apiBase = base,
+                contentBase = base
+            )
+
+            server.enqueue(MockResponse().setResponseCode(401).setBody("expired"))
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """{
+                        "entries":[{".tag":"file","path_display":"/RootNote.md","path_lower":"/rootnote.md","size":3,"rev":"r1","content_hash":"h1"}],
+                        "has_more":false
+                    }"""
+                )
+            )
+
+            val files = backend.list()
+            assertTrue(invalidated)
+            assertEquals(listOf("RootNote.md"), files.map { it.id })
+            assertEquals("Bearer tok-1", server.takeRequest().getHeader("Authorization"))
+            assertEquals("Bearer tok-2", server.takeRequest().getHeader("Authorization"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun oauthAndSessionCacheRefreshAndDisconnectCleanly() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val endpoint = server.url("/oauth2/token").toString()
+            val oauth = DropboxOAuth(
+                appKey = "test-app-key",
+                client = OkHttpClient(),
+                tokenEndpoint = endpoint
+            )
+
+            // RFC 7636 S256 test vector
+            val challenge = DropboxOAuth.pkceChallenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")
+            assertEquals("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM", challenge)
+
+            // Exchange authorization code
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """{"access_token":"acc-1","refresh_token":"ref-1","expires_in":3600,"account_id":"dbid:1"}"""
+                )
+            )
+            val tokens = oauth.exchange("code-1", "verifier-1", "vaultsync://oauth/dropbox")
+            assertEquals("acc-1", tokens.accessToken)
+            assertEquals("ref-1", tokens.refreshToken)
+
+            // Session caches access token until near expiry and persists rotated refresh token
+            val store = MemorySecretStore()
+            store.put(DropboxSession.REFRESH_KEY, "ref-1")
+            var nowSec = 1000L
+            val session = DropboxSession(oauth, store) { nowSec }
+            assertTrue(session.isConnected())
+
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """{"access_token":"acc-2","refresh_token":"ref-2","expires_in":3600}"""
+                )
+            )
+            assertEquals("acc-2", session.accessToken())
+            assertEquals("acc-2", session.accessToken()) // served from memory cache
+            assertEquals("ref-2", store.get(DropboxSession.REFRESH_KEY))
+
+            // Advance past expiry -> refreshes
+            nowSec += 3550L
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """{"access_token":"acc-3","expires_in":3600}"""
+                )
+            )
+            assertEquals("acc-3", session.accessToken())
+
+            // Disconnect clears memory & secret store
+            session.disconnect()
+            assertFalse(session.isConnected())
+            assertEquals(null, store.get(DropboxSession.REFRESH_KEY))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun dropboxDownloadPinsListedRevision() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val base = server.url("").toString().removeSuffix("/")
+            val backend = DropboxBackend(
+                accessTokenProvider = { "tok" },
+                root = "VaultSync",
+                client = OkHttpClient(),
+                apiBase = base,
+                contentBase = base
+            )
+            server.enqueue(MockResponse().setResponseCode(200).setBody("v1"))
+            assertEquals("v1", backend.download("a.md", "015f2d3a1b2c").use { it.readBytes().decodeToString() })
+            assertEquals("rev:015f2d3a1b2c", JSONObject(server.takeRequest().getHeader("Dropbox-API-Arg")!!).getString("path"))
+
+            // Anything that is not a Dropbox rev falls back to the path.
+            server.enqueue(MockResponse().setResponseCode(200).setBody("v2"))
+            backend.download("a.md", "not-a-rev").close()
+            assertEquals("/VaultSync/a.md", JSONObject(server.takeRequest().getHeader("Dropbox-API-Arg")!!).getString("path"))
+        } finally {
+            server.shutdown()
+        }
+    }
+}

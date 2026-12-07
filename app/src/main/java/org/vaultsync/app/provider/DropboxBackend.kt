@@ -1,0 +1,261 @@
+package org.vaultsync.app.provider
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.io.InputStream
+import java.util.concurrent.TimeUnit
+
+class DropboxException(message: String, val status: Int? = null) : Exception(message)
+
+/**
+ * Dropbox v2 HTTP adapter, scoped to one app-configured folder. No Dropbox SDK.
+ */
+class DropboxBackend(
+    private val accessTokenProvider: suspend () -> String,
+    private val root: String = "VaultSync",
+    private val client: OkHttpClient = secureClient(),
+    private val onUnauthorized: (suspend () -> Unit)? = null,
+    private val apiBase: String = "https://api.dropboxapi.com/2",
+    private val contentBase: String = "https://content.dropboxapi.com/2"
+) : RemoteBackend {
+
+    constructor(
+        accessToken: String,
+        root: String = "VaultSync",
+        client: OkHttpClient = secureClient()
+    ) : this(accessTokenProvider = { accessToken }, root = root, client = client)
+
+    override val id: String = "dropbox"
+
+    override suspend fun list(prefix: String): List<RemoteObject> = withContext(Dispatchers.IO) {
+        ensureRoot()
+        val out = mutableListOf<RemoteObject>()
+        var cursor: String? = null
+        do {
+            val ep = if (cursor == null) "$apiBase/files/list_folder" else "$apiBase/files/list_folder/continue"
+            val body = if (cursor == null) {
+                val targetPath = full(prefix).let { if (it == "/") "" else it.removeSuffix("/") }
+                JSONObject()
+                    .put("path", targetPath)
+                    .put("recursive", true)
+                    .put("include_deleted", false)
+            } else {
+                JSONObject().put("cursor", cursor)
+            }
+            val j = postJson(ep, body)
+            val entries = j.getJSONArray("entries")
+            for (i in 0 until entries.length()) {
+                val e = entries.getJSONObject(i)
+                if (e.optString(".tag") != "file") continue
+                val displayPath = if (!e.isNull("path_display")) {
+                    e.optString("path_display").ifBlank { e.getString("path_lower") }
+                } else {
+                    e.getString("path_lower")
+                }
+                val rel = relative(displayPath)
+                if (!rel.isNullOrEmpty()) {
+                    val rev = e.optString("rev").ifBlank { null }
+                    val hash = e.optString("content_hash").ifBlank { null }
+                    out += RemoteObject(rel, e.getLong("size"), rev, hash, rev)
+                }
+            }
+            cursor = if (j.optBoolean("has_more")) j.getString("cursor") else null
+        } while (cursor != null)
+        out
+    }
+
+    override suspend fun download(id: String): InputStream = download(id, null)
+
+    override suspend fun download(id: String, revision: String?): InputStream = withContext(Dispatchers.IO) {
+        // "rev:<rev>" pins the exact version seen in list_folder, so a concurrent remote edit
+        // can never be stored locally under the older revision.
+        val target = if (revision != null && REV_REGEX.matches(revision)) "rev:$revision" else full(id)
+        val headerArg = encodeHeaderArg(JSONObject().put("path", target).toString())
+        val bytes = executeWithRetry { token ->
+            Request.Builder()
+                .url("$contentBase/files/download")
+                .header("Authorization", "Bearer $token")
+                .header("Dropbox-API-Arg", headerArg)
+                .post(ByteArray(0).toRequestBody())
+                .build()
+        }.use { r ->
+            if (!r.isSuccessful) {
+                throw DropboxException("Dropbox download failed: ${r.code}", r.code)
+            }
+            r.body?.bytes() ?: throw DropboxException("Empty Dropbox response")
+        }
+        ByteArrayInputStream(bytes)
+    }
+
+    override suspend fun upload(
+        id: String,
+        bytes: ByteArray,
+        expectedEtag: String?
+    ): RemoteObject = withContext(Dispatchers.IO) {
+        require(bytes.size <= MAX_SIMPLE_UPLOAD_BYTES) {
+            "File exceeds Dropbox 150 MiB single-upload limit (${bytes.size} bytes)"
+        }
+        val mode: Any = if (expectedEtag == null) {
+            "add"
+        } else {
+            JSONObject().put(".tag", "update").put("update", expectedEtag)
+        }
+        val arg = JSONObject()
+            .put("path", full(id))
+            .put("mode", mode)
+            .put("autorename", false)
+            .put("mute", true)
+            .put("strict_conflict", true)
+        val headerArg = encodeHeaderArg(arg.toString())
+        val mediaType = "application/octet-stream".toMediaType()
+        val responseBody = executeWithRetry { token ->
+            Request.Builder()
+                .url("$contentBase/files/upload")
+                .header("Authorization", "Bearer $token")
+                .header("Dropbox-API-Arg", headerArg)
+                .header("Content-Type", "application/octet-stream")
+                .post(bytes.toRequestBody(mediaType))
+                .build()
+        }.use { r ->
+            val t = r.body?.string().orEmpty()
+            if (!r.isSuccessful) {
+                throw DropboxException("Dropbox upload failed (${r.code}): ${summarizeError(t)}", r.code)
+            }
+            t
+        }
+        val e = JSONObject(responseBody)
+        val rev = e.getString("rev")
+        RemoteObject(id, e.getLong("size"), rev, e.optString("content_hash").ifBlank { null }, rev)
+    }
+
+    override suspend fun delete(id: String, expectedEtag: String?) {
+        withContext(Dispatchers.IO) {
+            val arg = JSONObject().put("path", full(id))
+            if (expectedEtag != null) arg.put("parent_rev", expectedEtag)
+            postJson("$apiBase/files/delete_v2", arg)
+        }
+    }
+
+    private suspend fun ensureRoot() {
+        val clean = root.trim('/')
+        if (clean.isEmpty()) return
+        try {
+            postJson(
+                "$apiBase/files/create_folder_v2",
+                JSONObject().put("path", "/$clean").put("autorename", false)
+            )
+        } catch (e: DropboxException) {
+            if (e.status == 409 && isFolderAlreadyExistsConflict(e.message.orEmpty())) {
+                return
+            }
+            throw e
+        }
+    }
+
+    private suspend fun postJson(url: String, body: JSONObject): JSONObject {
+        val payload = body.toString()
+        val mediaType = "application/json".toMediaType()
+        val responseText = executeWithRetry { token ->
+            Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $token")
+                .post(payload.toRequestBody(mediaType))
+                .build()
+        }.use { r ->
+            val t = r.body?.string().orEmpty()
+            if (!r.isSuccessful) {
+                throw DropboxException("Dropbox API failed (${r.code}): ${summarizeError(t)}", r.code)
+            }
+            t
+        }
+        return JSONObject(responseText)
+    }
+
+    private suspend fun executeWithRetry(buildRequest: (String) -> Request): Response {
+        var refreshedAuth = false
+        var attempt = 0
+        while (true) {
+            val token = accessTokenProvider()
+            val response = client.newCall(buildRequest(token)).execute()
+            if (response.code == 401 && !refreshedAuth && onUnauthorized != null) {
+                response.close()
+                refreshedAuth = true
+                onUnauthorized.invoke()
+                continue
+            }
+            if ((response.code == 429 || response.code == 503) && attempt < MAX_RETRIES) {
+                val retryAfterSec = response.header("Retry-After")?.toLongOrNull()?.coerceIn(1L, 10L)
+                response.close()
+                val waitMs = if (retryAfterSec != null) retryAfterSec * 1000L else (500L shl attempt)
+                attempt++
+                delay(waitMs)
+                continue
+            }
+            return response
+        }
+    }
+
+    private fun full(p: String): String {
+        val parts = listOf(root.trim('/'), p.trim('/')).filter { it.isNotEmpty() }
+        return if (parts.isEmpty()) "/" else "/" + parts.joinToString("/")
+    }
+
+    internal fun relative(p: String): String? {
+        val cleanRoot = root.trim('/')
+        if (cleanRoot.isEmpty()) {
+            return p.removePrefix("/")
+        }
+        val prefix = "/$cleanRoot/"
+        if (p.equals("/$cleanRoot", ignoreCase = true)) return ""
+        if (p.length <= prefix.length) return null
+        if (!p.regionMatches(0, prefix, 0, prefix.length, ignoreCase = true)) return null
+        return p.substring(prefix.length)
+    }
+
+    private fun isFolderAlreadyExistsConflict(msg: String): Boolean =
+        msg.contains("path/conflict/folder") || msg.contains("conflict/folder")
+
+    private fun summarizeError(rawBody: String): String {
+        val summary = runCatching { JSONObject(rawBody).optString("error_summary") }.getOrNull()
+        return if (!summary.isNullOrBlank()) summary else rawBody.take(160)
+    }
+
+    companion object {
+        const val MAX_SIMPLE_UPLOAD_BYTES: Int = 150 * 1024 * 1024
+        private const val MAX_RETRIES: Int = 3
+        private val REV_REGEX = Regex("^[0-9a-f]{9,}$")
+
+        /**
+         * Dropbox requires Dropbox-API-Arg JSON headers to be 7-bit ASCII safe with
+         * \uXXXX escapes for non-ASCII (>= 0x7F) and control characters.
+         */
+        fun encodeHeaderArg(json: String): String {
+            val sb = StringBuilder(json.length)
+            for (ch in json) {
+                val code = ch.code
+                if (code < 0x20 || code >= 0x7F) {
+                    sb.append("\\u%04x".format(code))
+                } else {
+                    sb.append(ch)
+                }
+            }
+            return sb.toString()
+        }
+
+        fun secureClient(): OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .callTimeout(120, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+    }
+}
