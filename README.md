@@ -2,7 +2,7 @@
 
 FOSS, Google-services-free, bidirectional Android sync for Obsidian vaults. Designed for GrapheneOS and ordinary Android without Google Play Services.
 
-**Status: 0.1.0-alpha (first release). Do not make this the only copy of a vault yet.** Dropbox sync core, OAuth/PKCE, revision-conditional writes/deletes, conflict preservation, deletion circuit breaker, and the VSE3 encrypted-remote format are implemented. Independent security review and live Dropbox integration testing are still required before a stable release.
+**Status: 0.1.0-alpha (first release). Keep independent backups of your vault.** Dropbox sync core, OAuth/PKCE, revision-conditional writes/deletes, conflict preservation, deletion circuit breaker, auto-sync, and the VSE3 encrypted-remote format (with PC CLI unpacker) are implemented and initial live Dropbox testing (plaintext & VSE3) has been performed on Android/GrapheneOS. Independent security review and longer-term soak testing are still required before a stable release.
 
 ## Privacy properties
 
