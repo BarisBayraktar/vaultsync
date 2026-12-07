@@ -16,41 +16,43 @@ FOSS, Google-services-free, bidirectional Android sync for Obsidian vaults. Desi
 - Two-way sync preserves a remote conflict copy when both sides changed, then revision-conditionally publishes the surviving local version so the original path converges.
 - A deletion wave is blocked when at least two deletions would remove more than 10% of the known vault; an ordinary single-file deletion remains allowed. The app lists exactly which files would be deleted, and approval covers only those files.
 - Files are matched case-insensitively across Android and Dropbox (both are case-insensitive), so a case-only rename does not break sync.
-- `.obsidian/workspace.json` and `.obsidian/workspace-mobile.json` (per-device UI state) are never synced.
-- Files larger than a memory-based limit (at most 150 MiB) are skipped and reported instead of stopping the sync.
+- `.obsidian/workspace.json`, `.obsidian/workspace-mobile.json` (per-device UI state), and `.smart-env/` (Smart Connections local cache) are excluded by default.
+- Files larger than a memory-based limit (at most 150 MiB) or with filenames unsupported on Android shared storage (such as `"`, `:`, `*`, `?`, `<`, `>`, `|`) are skipped and reported instead of stopping the sync.
 - The encrypted manifest carries a generation counter; each device refuses a manifest older than one it has already seen.
 
 ## Dropbox setup
 
-### For users (1-tap sign-in, like Dropsync)
+### Quick start
 
-Release APKs published by a maintainer bundle a public OAuth 2.0 + PKCE **App key** (never an app secret):
+VaultSync uses Dropbox OAuth 2.0 + PKCE with a bundled public **App key** (never an app secret), so you can connect directly without a Dropbox developer account:
 
 1. Install the VaultSync APK.
-2. Tap **Choose Obsidian vault** and pick your vault folder.
-3. Tap **Connect Dropbox**, approve access in your browser, and tap **Sync now**.
+2. Tap **Connect Dropbox** and approve access in your browser. *(On GrapheneOS or with a firewall/VPN, make sure **Network** access is allowed for both your browser and VaultSync.)*
+3. Tap **Choose Obsidian vault** and pick your local vault folder.
+4. Pick your sync mode and remote folder, then tap **Sync now**:
+   - **Plaintext sync (directly readable by Obsidian on PC):** Keep **Encrypted Remote (VSE3)** OFF.
+   - **Encrypted sync (zero-knowledge cloud storage):** Turn **Encrypted Remote (VSE3)** ON, set or generate a passphrase (≥12 characters), and save the `VS3-...` recovery code offline.
+5. *(Optional)* Turn on **Auto-sync** (15 min – 6 hours, optional Wi-Fi only) and sync status notifications. For encrypted auto-sync, enable **Cache vault key in Android Keystore**.
 
-No Dropbox Developer Console account or APK rebuild is required for end users.
+### Syncing an existing PC vault
 
-### For maintainers (one-time public OAuth registration)
+For least privilege, the bundled Dropbox app uses **App folder** access—Dropbox strictly confines VaultSync to `/Apps/<AppName>/` so it can never see or touch the rest of your Dropbox.
 
-To publish APKs that work out-of-the-box for everyone like Dropsync, register **one** public Dropbox app once:
+- **Recommended (keeps App-folder isolation):** Move your existing `Obsidian Vault` into `/Apps/<AppName>/Obsidian Vault` in Dropbox, reopen it from that folder in desktop Obsidian, then tap **Browse existing Dropbox folders** in VaultSync and select it.
+- **Keep your vault in your Dropbox root (`/Obsidian Vault`):** Create your own Dropbox app with **Full Dropbox** access using the steps below.
 
-1. In [Dropbox App Console](https://www.dropbox.com/developers/apps), create a **Scoped access** app (prefer **App folder** access for least privilege).
-2. Under **Permissions**, enable `files.content.read` and `files.content.write`.
-3. Under **Settings → Redirect URIs**, add exactly: `vaultsync://oauth/dropbox`.
-4. Copy the public **App key** (do **not** copy or store the App secret; PKCE public clients never use one).
-5. For multi-user releases, click **Enable additional users** (and **Apply for production** when ready for >500 users).
-6. Add `DROPBOX_APP_KEY` as a CodeFloe/Forgejo Actions secret (consumed by `.forgejo/workflows/build.yml`), or pass it when building locally:
+### Optional: Use your own Dropbox App Key (no rebuild required)
 
-```bash
-export DROPBOX_APP_KEY='your-public-app-key'
-gradle testDebugUnitTest lintDebug assembleDebug
-```
+If you want **Full Dropbox** access (to sync folders outside `/Apps/...`), prefer your own app registration, or installed a custom build without a bundled key:
 
-### Custom App key without rebuilding
+1. In [Dropbox App Console](https://www.dropbox.com/developers/apps), click **Create app** → **Scoped access**.
+2. Choose **App folder** (least privilege) or **Full Dropbox** (access any folder in your Dropbox).
+3. Open the **Permissions** tab, enable `files.metadata.read`, `files.content.read`, and `files.content.write`, and click **Submit**.
+4. Open the **Settings** tab and add this exact Redirect URI: `vaultsync://oauth/dropbox`.
+5. Copy the **App key** (do **not** use the App secret).
+6. In VaultSync, open **Advanced Dropbox settings**, paste the App key, tap **Save App Key**, and reconnect Dropbox.
 
-If you install a build without a bundled App key—or prefer to use your own Dropbox App key—open **Advanced Dropbox settings** inside the app, paste your public App key, and tap **Save App Key**.
+*(To bake your own key into a custom build, pass `DROPBOX_APP_KEY='your-app-key'` as an environment variable, Gradle `-P` property, or CI secret.)*
 
 ## Encrypted remote
 
