@@ -1,6 +1,6 @@
 # VaultSync
 
-[![Get it on Obtainium](assets/badge_obtainium.svg)](https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22org.vaultsync.app%22%2C%22url%22%3A%22https%3A%2F%2Fcodefloe.com%2FBarisBayraktar%2Fvaultsync%22%2C%22author%22%3A%22BarisBayraktar%22%2C%22name%22%3A%22VaultSync%22%2C%22overrideSource%22%3A%22Codeberg%22%7D) [![Get it on F-Droid](assets/badge_fdroid.svg)](https://f-droid.org/packages/org.vaultsync.app/)
+[![Get it on Obtainium](assets/badge_obtainium.svg)](https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22org.vaultsync.app%22%2C%22url%22%3A%22https%3A%2F%2Fcodefloe.com%2FBarisBayraktar%2Fvaultsync%22%2C%22author%22%3A%22BarisBayraktar%22%2C%22name%22%3A%22VaultSync%22%2C%22overrideSource%22%3A%22Codeberg%22%2C%22additionalSettings%22%3A%22%7B%5C%22includePrereleases%5C%22%3Atrue%7D%22%7D) [![Get it on Barış' F-Droid Repo](assets/badge_fdroid.svg)](https://barisbayraktar.codefloe.page/fdroid-repo/)
 
 FOSS, Google-services-free, bidirectional Android sync for Obsidian vaults. Designed for GrapheneOS and ordinary Android without Google Play Services.
 
@@ -84,6 +84,14 @@ It prompts for your passphrase securely (or reads `VAULTSYNC_SECRET` from the en
 ## Providers
 
 Architecture targets Dropbox, Nextcloud/WebDAV, S3-compatible storage, SFTP, Proton Drive, MEGA, pCloud, Icedrive, Filen, and CryptDrive. Dropbox is the first native implementation.
+
+## Installation
+
+- **Barış' F-Droid Repo (F-Droid / Droid-ify / Neo Store):** Open the [setup & QR page](https://barisbayraktar.codefloe.page/fdroid-repo/) or add manually:
+  - Repo URL: `https://barisbayraktar.codefloe.page/fdroid-repo/repo`
+  - Fingerprint (SHA-256): `C2:67:0C:2F:59:25:EA:99:7F:4C:24:81:1F:58:CD:C9:78:DE:7D:1E:4B:9E:23:10:40:08:4F:BC:64:91:FF:19`
+- **Obtainium:** Tap the *Get it on Obtainium* badge above to track Codefloe releases directly (prereleases enabled for alpha builds).
+- **Direct APK:** Download the signed `.apk` from [Codefloe Releases](https://codefloe.com/BarisBayraktar/vaultsync/releases).
 
 ## APK Signature Verification
 
