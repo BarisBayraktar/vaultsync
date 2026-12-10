@@ -90,6 +90,8 @@ import org.vaultsync.app.provider.RemoteBackend
 import org.vaultsync.app.sync.AutoSyncScheduler
 import org.vaultsync.app.sync.DeletionPlan
 import org.vaultsync.app.sync.SyncEngine
+import org.vaultsync.app.sync.SyncErrorFormatter
+import org.vaultsync.app.sync.SyncForegroundService
 import org.vaultsync.app.sync.SyncNotifier
 import org.vaultsync.app.sync.SyncProgress
 import org.vaultsync.app.ui.VaultSyncTheme
@@ -148,6 +150,7 @@ object SyncCoordinator {
             CrashLogStore.install(ctx)
             SyncNotifier.ensureChannels(ctx)
             if (!_state.value.busy) {
+                SyncForegroundService.stop(ctx)
                 SyncNotifier.dismissProgress(ctx)
             }
             val cfg = ctx.getSharedPreferences(CONFIG_PREFS, Context.MODE_PRIVATE)
@@ -356,7 +359,7 @@ object SyncCoordinator {
                 _state.update {
                     it.copy(
                         browsingFolders = false,
-                        browseError = err.message ?: "Failed to list Dropbox folders"
+                        browseError = SyncErrorFormatter.format(err)
                     )
                 }
             }
@@ -443,6 +446,7 @@ object SyncCoordinator {
                 var master: ByteArray? = null
                 var backend: RemoteBackend? = null
                 try {
+                    SyncForegroundService.start(ctx, detail = "Starting sync…")
                     SyncNotifier.showSyncing(ctx, background = false, detail = "Starting sync…")
                     val normalizedFolder = DropboxConfig.normalizeRemoteFolder(remoteFolder)
                     val raw = DropboxBackend(
@@ -558,10 +562,11 @@ object SyncCoordinator {
                     }
                 } catch (t: Throwable) {
                     CrashLogStore.record(ctx, "SYNC", t)
+                    val readableError = SyncErrorFormatter.format(t)
                     SyncNotifier.showAttention(
                         ctx,
                         "VaultSync failed safely",
-                        "Open VaultSync to view details."
+                        readableError
                     )
                     _state.update {
                         it.copy(
@@ -570,11 +575,12 @@ object SyncCoordinator {
                             progressTotal = 0,
                             connected = session.isConnected(),
                             completedRuns = it.completedRuns + 1,
-                            status = "Sync failed safely: ${t.message}"
+                            status = "Sync failed safely: $readableError"
                         )
                     }
                 } finally {
                     activeSyncJob = null
+                    SyncForegroundService.stop(ctx)
                     SyncNotifier.dismissProgress(ctx)
                     passphrase.fill('\u0000')
                     confirmPassphrase?.fill('\u0000')
@@ -700,10 +706,11 @@ object SyncCoordinator {
             throw ce
         } catch (t: Throwable) {
             CrashLogStore.record(ctx, "AUTOSYNC", t)
+            val readableError = SyncErrorFormatter.format(t)
             SyncNotifier.showAttention(
                 ctx,
                 "VaultSync auto-sync failed",
-                "Will retry automatically; open VaultSync for details."
+                "Will retry automatically: $readableError"
             )
             _state.update {
                 it.copy(
@@ -711,7 +718,7 @@ object SyncCoordinator {
                     progressCompleted = 0,
                     progressTotal = 0,
                     completedRuns = it.completedRuns + 1,
-                    status = "Auto-sync failed safely: ${t.message}"
+                    status = "Auto-sync failed safely: $readableError"
                 )
             }
             return AutoSyncOutcome.RETRY

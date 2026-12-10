@@ -4,12 +4,12 @@
 
 FOSS, Google-services-free, bidirectional Android sync for Obsidian vaults. Designed for GrapheneOS and ordinary Android without Google Play Services.
 
-**Status: 0.2.1-alpha. Keep independent backups of your vault.** Dropbox sync core, OAuth/PKCE, revision-conditional writes/deletes, conflict preservation, deletion circuit breaker, auto-sync, and the VSE3 encrypted-remote format (with PC CLI unpacker) are implemented and initial live Dropbox testing (plaintext & VSE3) has been performed on Android/GrapheneOS. Independent security review and longer-term soak testing are still required before a stable release.
+**Status: 0.2.2-alpha. Keep independent backups of your vault.** Dropbox sync core, OAuth/PKCE, revision-conditional writes/deletes, conflict preservation, deletion circuit breaker, auto-sync, and the VSE3 encrypted-remote format (with PC CLI unpacker) are implemented and initial live Dropbox testing (plaintext & VSE3) has been performed on Android/GrapheneOS. Independent security review and longer-term soak testing are still required before a stable release.
 
 ## Privacy properties
 
 - No analytics, ads, Firebase, Crashlytics, Google Play Services, or Google Drive.
-- Only `INTERNET` and optional `POST_NOTIFICATIONS` (for sync status notifications). Vault access is granted through Android's Storage Access Framework (SAF); no broad storage permission.
+- Only `INTERNET`, `FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_DATA_SYNC` (to keep active syncs alive when the screen locks), and optional `POST_NOTIFICATIONS` (for sync status notifications). Vault access is granted through Android's Storage Access Framework (SAF); no broad storage permission.
 - Cleartext HTTP disabled. Backups disabled.
 - Dropbox OAuth uses authorization-code + PKCE. No OAuth client secret is embedded in the APK.
 - The long-lived OAuth refresh token is encrypted with a non-exportable Android Keystore key; short-lived access tokens remain in memory only.
@@ -103,7 +103,7 @@ Official CodeFloe releases are signed with a pinned RSA-4096 certificate (`CN=Va
 Verify a downloaded APK with:
 
 ```bash
-apksigner verify --print-certs VaultSync-v0.2.1-alpha-release.apk
+apksigner verify --print-certs VaultSync-v0.2.2-alpha-release.apk
 ```
 
 ## Build

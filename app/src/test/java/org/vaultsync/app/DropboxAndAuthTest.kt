@@ -1,9 +1,11 @@
 package org.vaultsync.app
 
 import kotlinx.coroutines.test.runTest
+import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -15,8 +17,16 @@ import org.vaultsync.app.auth.DropboxSession
 import org.vaultsync.app.auth.SecretStore
 import org.vaultsync.app.provider.DropboxBackend
 import org.vaultsync.app.provider.DropboxException
+import org.vaultsync.app.sync.SyncErrorFormatter
 import java.io.ByteArrayInputStream
+import java.net.InetAddress
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import javax.net.ssl.SSLHandshakeException
 
 class DropboxAndAuthTest {
     class MemorySecretStore : SecretStore {
@@ -411,5 +421,173 @@ class DropboxAndAuthTest {
         } finally {
             server.shutdown()
         }
+    }
+
+    @Test
+    fun dropboxRetriesDownloadOnSocketTimeout() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val base = server.url("").toString().removeSuffix("/")
+            val client = OkHttpClient.Builder()
+                .readTimeout(250, TimeUnit.MILLISECONDS)
+                .build()
+            val backend = DropboxBackend(
+                accessTokenProvider = { "tok" },
+                root = "VaultSync",
+                client = client,
+                apiBase = base,
+                contentBase = base,
+                retryDelayMs = { 10L }
+            )
+            server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+            server.enqueue(MockResponse().setResponseCode(200).setBody("recovered-after-timeout"))
+
+            val body = backend.download("note.md").use { it.readBytes().decodeToString() }
+            assertEquals("recovered-after-timeout", body)
+            assertEquals(2, server.requestCount)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun dropboxRetriesDownloadOnMidBodyDisconnect() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val base = server.url("").toString().removeSuffix("/")
+            val backend = DropboxBackend(
+                accessTokenProvider = { "tok" },
+                root = "VaultSync",
+                client = OkHttpClient(),
+                apiBase = base,
+                contentBase = base,
+                retryDelayMs = { 10L }
+            )
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setBody("0123456789".repeat(1024))
+                    .setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY)
+            )
+            server.enqueue(MockResponse().setResponseCode(200).setBody("complete-body"))
+
+            val body = backend.download("note.md").use { it.readBytes().decodeToString() }
+            assertEquals("complete-body", body)
+            assertEquals(2, server.requestCount)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun dropboxRetriesTransientDnsUnknownHostException() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val base = server.url("").toString().removeSuffix("/")
+            val lookups = AtomicInteger(0)
+            val flakyDns = object : Dns {
+                override fun lookup(hostname: String): List<InetAddress> {
+                    if (lookups.incrementAndGet() <= 2) {
+                        throw UnknownHostException("Unable to resolve host \"$hostname\"")
+                    }
+                    return listOf(InetAddress.getLoopbackAddress())
+                }
+            }
+            val client = OkHttpClient.Builder()
+                .dns(flakyDns)
+                .build()
+            val backend = DropboxBackend(
+                accessTokenProvider = { "tok" },
+                root = "VaultSync",
+                client = client,
+                apiBase = base,
+                contentBase = base,
+                retryDelayMs = { 10L }
+            )
+            server.enqueue(MockResponse().setResponseCode(200).setBody("dns-recovered"))
+
+            val body = backend.download("note.md").use { it.readBytes().decodeToString() }
+            assertEquals("dns-recovered", body)
+            assertEquals(3, lookups.get())
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun dropboxDoesNotRetrySslHandshakeExceptionAndCapsIoRetries() = runTest {
+        val sslAttempts = AtomicInteger(0)
+        val sslClient = OkHttpClient.Builder()
+            .addInterceptor {
+                sslAttempts.incrementAndGet()
+                throw SSLHandshakeException("certificate pin mismatch")
+            }
+            .build()
+        val sslBackend = DropboxBackend(
+            accessTokenProvider = { "tok" },
+            root = "VaultSync",
+            client = sslClient,
+            apiBase = "https://example.invalid",
+            contentBase = "https://example.invalid",
+            retryDelayMs = { 10L }
+        )
+        var sslFailed = false
+        try {
+            sslBackend.download("note.md")
+        } catch (_: SSLHandshakeException) {
+            sslFailed = true
+        }
+        assertTrue(sslFailed)
+        assertEquals(1, sslAttempts.get())
+
+        val dnsAttempts = AtomicInteger(0)
+        val offlineClient = OkHttpClient.Builder()
+            .dns(object : Dns {
+                override fun lookup(hostname: String): List<InetAddress> {
+                    dnsAttempts.incrementAndGet()
+                    throw UnknownHostException("Unable to resolve host \"$hostname\"")
+                }
+            })
+            .build()
+        val offlineBackend = DropboxBackend(
+            accessTokenProvider = { "tok" },
+            root = "VaultSync",
+            client = offlineClient,
+            apiBase = "https://example.invalid",
+            contentBase = "https://example.invalid",
+            retryDelayMs = { 5L }
+        )
+        var offlineFailed = false
+        try {
+            offlineBackend.download("note.md")
+        } catch (_: UnknownHostException) {
+            offlineFailed = true
+        }
+        assertTrue(offlineFailed)
+        assertEquals(4, dnsAttempts.get())
+    }
+
+    @Test
+    fun syncErrorFormatterProducesReadableNetworkMessages() {
+        assertTrue(
+            SyncErrorFormatter.format(UnknownHostException("content.dropboxapi.com"))
+                .contains("offline or DNS", ignoreCase = true)
+        )
+        assertTrue(
+            SyncErrorFormatter.format(SocketTimeoutException("timeout"))
+                .contains("timed out", ignoreCase = true)
+        )
+        assertTrue(
+            SyncErrorFormatter.format(SocketException("Software caused connection abort"))
+                .contains("interrupted", ignoreCase = true)
+        )
+        assertTrue(
+            SyncErrorFormatter.format(SSLHandshakeException("cert"))
+                .contains("TLS", ignoreCase = true)
+        )
+        assertEquals("custom failure", SyncErrorFormatter.format(IllegalStateException("custom failure")))
     }
 }

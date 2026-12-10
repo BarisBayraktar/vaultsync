@@ -1,0 +1,4 @@
+- Retry transient Dropbox network errors (DNS blips, timeouts, connection aborts, mid-body disconnects) with backoff and pooled connection eviction
+- Added HTTP/2 keepalive pings and immediate socket cancellation when cancelling a sync
+- Added a dataSync foreground service for manual syncs so Android does not kill network connections when the screen locks
+- Clearer user-facing error messages for offline, DNS, timeout, and interrupted connection failures

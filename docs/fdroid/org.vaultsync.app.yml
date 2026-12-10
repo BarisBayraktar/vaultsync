@@ -20,9 +20,9 @@ Binaries:
   https://codefloe.com/BarisBayraktar/vaultsync/releases/download/v%v/VaultSync-v%v-release.apk
 
 Builds:
-  - versionName: 0.2.1-alpha
-    versionCode: 3
-    commit: b74eb4c986c894629b3085f3710ac3f49e62e928
+  - versionName: 0.2.2-alpha
+    versionCode: 4
+    commit: v0.2.2-alpha
     subdir: app
     gradle:
       - yes
@@ -31,5 +31,5 @@ AllowedAPKSigningKeys: bac37282a412cbba7eb235877fe827f1fbaf6b9ae0fe56f2a5aa5284c
 
 AutoUpdateMode: Version
 UpdateCheckMode: Tags
-CurrentVersion: 0.2.1-alpha
-CurrentVersionCode: 3
+CurrentVersion: 0.2.2-alpha
+CurrentVersionCode: 4

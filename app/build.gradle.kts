@@ -11,8 +11,8 @@ android {
         applicationId = "org.vaultsync.app"
         minSdk = 28
         targetSdk = 37
-        versionCode = 3
-        versionName = "0.2.1-alpha"
+        versionCode = 4
+        versionName = "0.2.2-alpha"
 
         // Public OAuth 2.0 + PKCE client_id (not a secret). Override via -PDROPBOX_APP_KEY or env var.
         val rawDropboxKey = (project.findProperty("DROPBOX_APP_KEY") as String?)

@@ -1,6 +1,7 @@
 package org.vaultsync.app.sync
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -20,7 +21,7 @@ import org.vaultsync.app.R
 object SyncNotifier {
     private const val CHANNEL_STATUS = "vaultsync_status"
     private const val CHANNEL_ALERTS = "vaultsync_alerts"
-    private const val NOTIF_ID_PROGRESS = 4100
+    internal const val NOTIF_ID_PROGRESS = 4100
     private const val NOTIF_ID_RESULT = 4101
 
     fun ensureChannels(context: Context) {
@@ -52,18 +53,17 @@ object SyncNotifier {
         ) == PackageManager.PERMISSION_GRANTED
     }
 
-    fun showSyncing(
+    fun buildSyncingNotification(
         context: Context,
         background: Boolean,
         detail: String = "Checking vault changes…",
         completed: Int = 0,
         total: Int = 0
-    ) {
-        if (!hasPermission(context)) return
+    ): Notification {
         ensureChannels(context)
         val title = if (background) "VaultSync auto-syncing" else "VaultSync syncing"
         val indeterminate = total <= 0
-        val notif = NotificationCompat.Builder(context, CHANNEL_STATUS)
+        return NotificationCompat.Builder(context, CHANNEL_STATUS)
             .setSmallIcon(R.drawable.ic_stat_vaultsync)
             .setContentTitle(title)
             .setContentText(detail)
@@ -72,6 +72,17 @@ object SyncNotifier {
             .setProgress(total.coerceAtLeast(0), completed.coerceIn(0, total.coerceAtLeast(0)), indeterminate)
             .setContentIntent(openAppIntent(context))
             .build()
+    }
+
+    fun showSyncing(
+        context: Context,
+        background: Boolean,
+        detail: String = "Checking vault changes…",
+        completed: Int = 0,
+        total: Int = 0
+    ) {
+        if (!hasPermission(context)) return
+        val notif = buildSyncingNotification(context, background, detail, completed, total)
         notifySafe(context, NOTIF_ID_PROGRESS, notif)
     }
 

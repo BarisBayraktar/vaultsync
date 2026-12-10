@@ -1,7 +1,10 @@
 package org.vaultsync.app.provider
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -10,9 +13,12 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.io.IOException
 import java.io.InputStream
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
 
 class DropboxException(message: String, val status: Int? = null) : Exception(message)
 
@@ -25,7 +31,8 @@ class DropboxBackend(
     private val client: OkHttpClient = secureClient(),
     private val onUnauthorized: (suspend () -> Unit)? = null,
     private val apiBase: String = "https://api.dropboxapi.com/2",
-    private val contentBase: String = "https://content.dropboxapi.com/2"
+    private val contentBase: String = "https://content.dropboxapi.com/2",
+    private val retryDelayMs: (Int) -> Long = { attempt -> 1000L shl attempt }
 ) : RemoteBackend {
 
     constructor(
@@ -123,19 +130,22 @@ class DropboxBackend(
         // can never be stored locally under the older revision.
         val target = if (revision != null && REV_REGEX.matches(revision)) "rev:$revision" else full(id)
         val headerArg = encodeHeaderArg(JSONObject().put("path", target).toString())
-        val bytes = executeWithRetry { token ->
-            Request.Builder()
-                .url("$contentBase/files/download")
-                .header("Authorization", "Bearer $token")
-                .header("Dropbox-API-Arg", headerArg)
-                .post(ByteArray(0).toRequestBody())
-                .build()
-        }.use { r ->
-            if (!r.isSuccessful) {
-                throw DropboxException("Dropbox download failed: ${r.code}", r.code)
+        val bytes = executeWithRetry(
+            buildRequest = { token ->
+                Request.Builder()
+                    .url("$contentBase/files/download")
+                    .header("Authorization", "Bearer $token")
+                    .header("Dropbox-API-Arg", headerArg)
+                    .post(ByteArray(0).toRequestBody())
+                    .build()
+            },
+            handleResponse = { r ->
+                if (!r.isSuccessful) {
+                    throw DropboxException("Dropbox download failed: ${r.code}", r.code)
+                }
+                r.body?.bytes() ?: throw DropboxException("Empty Dropbox response")
             }
-            r.body?.bytes() ?: throw DropboxException("Empty Dropbox response")
-        }
+        )
         ByteArrayInputStream(bytes)
     }
 
@@ -160,21 +170,24 @@ class DropboxBackend(
             .put("strict_conflict", true)
         val headerArg = encodeHeaderArg(arg.toString())
         val mediaType = "application/octet-stream".toMediaType()
-        val responseBody = executeWithRetry { token ->
-            Request.Builder()
-                .url("$contentBase/files/upload")
-                .header("Authorization", "Bearer $token")
-                .header("Dropbox-API-Arg", headerArg)
-                .header("Content-Type", "application/octet-stream")
-                .post(bytes.toRequestBody(mediaType))
-                .build()
-        }.use { r ->
-            val t = r.body?.string().orEmpty()
-            if (!r.isSuccessful) {
-                throw DropboxException("Dropbox upload failed (${r.code}): ${summarizeError(t)}", r.code)
+        val responseBody = executeWithRetry(
+            buildRequest = { token ->
+                Request.Builder()
+                    .url("$contentBase/files/upload")
+                    .header("Authorization", "Bearer $token")
+                    .header("Dropbox-API-Arg", headerArg)
+                    .header("Content-Type", "application/octet-stream")
+                    .post(bytes.toRequestBody(mediaType))
+                    .build()
+            },
+            handleResponse = { r ->
+                val t = r.body?.string().orEmpty()
+                if (!r.isSuccessful) {
+                    throw DropboxException("Dropbox upload failed (${r.code}): ${summarizeError(t)}", r.code)
+                }
+                t
             }
-            t
-        }
+        )
         val e = JSONObject(responseBody)
         val rev = e.getString("rev")
         RemoteObject(id, e.getLong("size"), rev, e.optString("content_hash").ifBlank { null }, rev)
@@ -207,44 +220,79 @@ class DropboxBackend(
     private suspend fun postJson(url: String, body: JSONObject): JSONObject {
         val payload = body.toString()
         val mediaType = "application/json".toMediaType()
-        val responseText = executeWithRetry { token ->
-            Request.Builder()
-                .url(url)
-                .header("Authorization", "Bearer $token")
-                .post(payload.toRequestBody(mediaType))
-                .build()
-        }.use { r ->
-            val t = r.body?.string().orEmpty()
-            if (!r.isSuccessful) {
-                throw DropboxException("Dropbox API failed (${r.code}): ${summarizeError(t)}", r.code)
+        val responseText = executeWithRetry(
+            buildRequest = { token ->
+                Request.Builder()
+                    .url(url)
+                    .header("Authorization", "Bearer $token")
+                    .post(payload.toRequestBody(mediaType))
+                    .build()
+            },
+            handleResponse = { r ->
+                val t = r.body?.string().orEmpty()
+                if (!r.isSuccessful) {
+                    throw DropboxException("Dropbox API failed (${r.code}): ${summarizeError(t)}", r.code)
+                }
+                t
             }
-            t
-        }
+        )
         return JSONObject(responseText)
     }
 
-    private suspend fun executeWithRetry(buildRequest: (String) -> Request): Response {
+    private suspend fun <T> executeWithRetry(
+        buildRequest: (String) -> Request,
+        handleResponse: (Response) -> T
+    ): T {
         var refreshedAuth = false
         var attempt = 0
         while (true) {
+            currentCoroutineContext().ensureActive()
             val token = accessTokenProvider()
-            val response = client.newCall(buildRequest(token)).execute()
-            if (response.code == 401 && !refreshedAuth && onUnauthorized != null) {
-                response.close()
+            val call = client.newCall(buildRequest(token))
+            val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                if (cause != null) call.cancel()
+            }
+            var retryAfterMs: Long? = null
+            var needsAuthRefresh = false
+            try {
+                call.execute().use { response ->
+                    if (response.code == 401 && !refreshedAuth && onUnauthorized != null) {
+                        needsAuthRefresh = true
+                        return@use
+                    }
+                    if ((response.code == 429 || response.code in 500..504) && attempt < MAX_RETRIES) {
+                        val retryAfterSec = response.header("Retry-After")?.toLongOrNull()?.coerceIn(1L, 10L)
+                        retryAfterMs = if (retryAfterSec != null) retryAfterSec * 1000L else retryDelayMs(attempt)
+                        return@use
+                    }
+                    return handleResponse(response)
+                }
+            } catch (e: IOException) {
+                currentCoroutineContext().ensureActive()
+                if (!isRetryableIoException(e) || attempt >= MAX_RETRIES) {
+                    throw e
+                }
+                client.connectionPool.evictAll()
+                retryAfterMs = retryDelayMs(attempt)
+            } finally {
+                cancelHandle?.dispose()
+            }
+
+            if (needsAuthRefresh) {
                 refreshedAuth = true
-                onUnauthorized.invoke()
+                onUnauthorized?.invoke()
                 continue
             }
-            if ((response.code == 429 || response.code in 500..504) && attempt < MAX_RETRIES) {
-                val retryAfterSec = response.header("Retry-After")?.toLongOrNull()?.coerceIn(1L, 10L)
-                response.close()
-                val waitMs = if (retryAfterSec != null) retryAfterSec * 1000L else (500L shl attempt)
-                attempt++
-                delay(waitMs)
-                continue
-            }
-            return response
+            val waitMs = retryAfterMs ?: continue
+            attempt++
+            delay(waitMs)
         }
+    }
+
+    private fun isRetryableIoException(e: IOException): Boolean = when (e) {
+        is SSLHandshakeException,
+        is SSLPeerUnverifiedException -> false
+        else -> true
     }
 
     private fun full(p: String): String {
@@ -327,7 +375,10 @@ class DropboxBackend(
         fun secureClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
+            .writeTimeout(60, TimeUnit.SECONDS)
             .callTimeout(120, TimeUnit.SECONDS)
+            .pingInterval(20, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
             .followRedirects(false)
             .followSslRedirects(false)
             .build()
